@@ -1,3 +1,4 @@
+import { auditEvents } from "./audit.js";
 import type { AgitEvent, SessionMeta } from "./format/events.js";
 
 /**
@@ -15,7 +16,22 @@ export function renderSessionHtml(
   meta?: SessionMeta | null,
   related?: RelatedSessions,
 ): string {
-  const data = JSON.stringify({ events, meta: meta ?? null, related: related ?? {} })
+  // What `agit audit` finds, per session and seq, so the viewer can mark the
+  // rows. Computed here rather than in the page: one rule set, one place.
+  const audit: Record<string, Record<number, { rule: string; severity: string; why: string }[]>> = {};
+  const addAudit = (evs: AgitEvent[]): void => {
+    const id = evs[0]?.session;
+    if (id === undefined) return;
+    const bySeq: Record<number, { rule: string; severity: string; why: string }[]> = {};
+    for (const f of auditEvents(evs)) {
+      (bySeq[f.seq] ??= []).push({ rule: f.rule, severity: f.severity, why: f.why });
+    }
+    audit[id] = bySeq;
+  };
+  addAudit(events);
+  for (const r of Object.values(related ?? {})) addAudit(r.events);
+
+  const data = JSON.stringify({ events, meta: meta ?? null, related: related ?? {}, audit })
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026")
@@ -128,6 +144,15 @@ h1 { margin: 0 0 6px; font-size: 18px; }
 .filediff { color: #56d364; }
 .cost { color: #a5d6ff; }
 .err { background: #2d1b1b; }
+.risk-high { box-shadow: inset 3px 0 0 #f85149; }
+.risk-medium { box-shadow: inset 3px 0 0 #d29922; }
+.riskbox {
+  border: 1px solid #f85149;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  color: #ffa198;
+}
 .detail {
   padding: 18px;
 }
@@ -233,6 +258,14 @@ Object.keys(relatedData).forEach(function (id) {
     meta: relatedData[id].meta || null
   };
 });
+
+var audits = DATA.audit || {};
+/** Risky-command findings for an event of the current session, or none. */
+function risksFor(seq) {
+  var s = audits[currentId];
+  var r = s && Object.prototype.hasOwnProperty.call(s, String(seq)) ? s[String(seq)] : null;
+  return Array.isArray(r) ? r : [];
+}
 
 var currentId = rootId;
 var events = rootId ? sessions[rootId].events : [];
@@ -343,10 +376,17 @@ function addEvent(e) {
     row.classList.add("err");
   }
 
+  var risks = risksFor(e.seq);
+  if (risks.length > 0) {
+    var high = risks.some(function (r) { return r.severity === "high"; });
+    row.classList.add(high ? "risk-high" : "risk-medium");
+    row.title = "agit audit: " + risks.map(function (r) { return r.rule; }).join(", ");
+  }
+
   row.appendChild(el("span", "seq", String(e.seq)));
   row.appendChild(el("span", "t", str(e.ts).slice(11, 19)));
   row.appendChild(el("span", "chip " + chipClass(e.type), e.type));
-  row.appendChild(el("span", "sum", summary(e)));
+  row.appendChild(el("span", "sum", (risks.length > 0 ? "⚠ " : "") + summary(e)));
 
   row.addEventListener("click", function () {
     select(e.seq);
@@ -401,6 +441,15 @@ function select(seq) {
     });
 
   } else if (e.type === "tool.call") {
+    var found = risksFor(e.seq);
+    if (found.length > 0) {
+      var box = el("div", "riskbox");
+      found.forEach(function (r) {
+        box.appendChild(el("div", "", "⚠ " + str(r.severity).toUpperCase() + "  " + str(r.rule) + ": " + str(r.why)));
+      });
+      box.appendChild(el("div", "muted", "agit audit: matched on command text, a command worth a look, not proof of its effect."));
+      detail.appendChild(box);
+    }
     detail.appendChild(el("pre", "", str(p.name)));
     detail.appendChild(
       el("pre", "", JSON.stringify(p.input, null, 2))
