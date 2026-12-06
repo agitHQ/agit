@@ -209,4 +209,21 @@ describe.skipIf(!GIT)("agit import --entire", () => {
     const two = agit(["import", "--entire", repo, repo, "--dir", store]);
     expect(two.code).toBe(2);
   });
+
+  it("names legacy shadow branches, which hold unredacted snapshots, and does not import them", () => {
+    refCheckpoint("01HHHHHHHHHHHHHHHHHHHHHHHH", FULL, "2026-09-06T10:05:00Z");
+    // What Entire before 0.11.5 left per agent turn, and two branches that only look like it.
+    const snapshot = commitTree({ "config.py": 'TOKEN = "not-redacted"\n' });
+    git(["update-ref", "refs/heads/entire/5fff95e-e3b0c4", snapshot]);
+    git(["update-ref", "refs/heads/entire/fedcba9", snapshot]); // bare form: may be a human branch
+    git(["update-ref", "refs/heads/entire/notes", snapshot]);
+
+    expect(scanEntireCheckpoints(repo).legacyShadowBranches).toEqual(["entire/5fff95e-e3b0c4"]);
+    const r = agit(["import", "--entire", repo, "--dir", store]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(
+      /warning\s+1 legacy Entire shadow branch \(entire\/5fff95e-e3b0c4\): .*unredacted.*git push --all/,
+    );
+    expect(r.out).toMatch(/1 imported/);
+  });
 });

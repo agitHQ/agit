@@ -1286,6 +1286,16 @@ function cmdImportEntire(opts: Opts, repoDir: string): number {
     return 1;
   }
   for (const line of scan.skipped) console.log(`  skipped    ${line}`);
+  if (scan.legacyShadowBranches.length > 0) {
+    // Not sessions, so never imported; named because a routine
+    // `git push --all` or `--mirror` publishes them, unredacted.
+    const n = scan.legacyShadowBranches.length;
+    console.log(
+      `  warning    ${n} legacy Entire shadow branch${n === 1 ? "" : "es"} (${scan.legacyShadowBranches.join(", ")}): ` +
+        "older Entire versions kept raw, unredacted working-tree snapshots there. They are not imported. " +
+        "`git push --all` or `--mirror` would publish them; `entire doctor --force` deletes them.",
+    );
+  }
   if (scan.transcripts.length === 0) {
     console.error(
       scan.checkpoints === 0

@@ -19,6 +19,12 @@ Notable changes to agit. The event format itself is versioned separately
   the repository or fetched. Checked against three real Claude Code
   checkpoints written by Entire 0.11.4: token totals match Entire's own
   `metadata.json`, and a second run reports every session unchanged.
+- **The same scan names Entire's legacy shadow branches.** Entire before
+  0.11.5 left an `entire/<commit>-<worktree>` branch per agent turn holding
+  a raw, unredacted snapshot of the working tree, and upgrades keep them.
+  They are not sessions and are not imported; `import --entire` lists them
+  with a warning, because a routine `git push --all` or `--mirror`
+  publishes them (measured with Entire 0.13.6's pre-push hook installed).
 
 ## 0.19.1 — 2026-09-22
 

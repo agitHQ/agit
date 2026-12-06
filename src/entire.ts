@@ -44,11 +44,19 @@ export interface EntireScan {
   skipped: string[];
   /** The places that were looked at, for a "nothing found" message. */
   looked: string[];
+  /**
+   * Shadow branches older Entire versions left behind (`entire/<commit>-<worktree>`).
+   * They hold raw, unredacted snapshots of the working tree, are not
+   * imported, and are named so the user can delete them.
+   */
+  legacyShadowBranches: string[];
 }
 
 const REF_PREFIX = "refs/entire/checkpoints/";
 const V1_BRANCHES = ["refs/heads/entire/checkpoints/v1", "refs/remotes/origin/entire/checkpoints/v1"];
 const V1_METADATA = /^([^/]{2})\/([^/]+)\/metadata\.json$/;
+/** The shape Entire itself deletes (`entire doctor --force`): a human branch would have to match it by accident. */
+const LEGACY_SHADOW = /^entire\/[0-9a-fA-F]{7,}-[0-9a-fA-F]{6}$/;
 
 function git(repoDir: string, args: string[]): string {
   try {
@@ -159,7 +167,22 @@ function readCheckpoint(
  */
 export function scanEntireCheckpoints(repoDir: string): EntireScan {
   git(repoDir, ["rev-parse", "--git-dir"]); // a clear error for "not a git repository"
-  const scan: EntireScan = { transcripts: [], checkpoints: 0, skipped: [], looked: [] };
+  const scan: EntireScan = {
+    transcripts: [],
+    checkpoints: 0,
+    skipped: [],
+    looked: [],
+    legacyShadowBranches: [],
+  };
+
+  scan.legacyShadowBranches = git(repoDir, [
+    "for-each-ref",
+    "--format=%(refname:short)",
+    "refs/heads/entire/",
+  ])
+    .split("\n")
+    .filter((b) => LEGACY_SHADOW.test(b))
+    .sort();
 
   scan.looked.push(`${REF_PREFIX}*`);
   const refs = git(repoDir, ["for-each-ref", "--format=%(refname)", REF_PREFIX])
