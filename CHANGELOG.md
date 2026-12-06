@@ -3,6 +3,25 @@
 Notable changes to agit. The event format itself is versioned separately
 (SPEC.md §11); a spec bump is always called out here in bold.
 
+## Unreleased
+
+### Added
+
+- **`agit audit [<id>] [--json] [--check]`.** Lists the shell commands in a
+  session, or in every session, that can destroy, rewrite or publish
+  something: forced recursive deletes, force or `--all`/`--mirror` pushes,
+  `reset --hard`, `clean -f`, SQL drops, Redis flushes, a registry's
+  untagged-manifest GC, `curl | sh`, package publishes, `terraform destroy`,
+  disk writes, `--no-verify`, and printing credentials or the environment.
+  Each finding carries its seq, the command, a reason, and whether it ran,
+  from the matching `tool.result`. It matches command text only, and every
+  report says so. Heredoc bodies are skipped unless a shell runs them, so a
+  commit message or a Python program that mentions a command is not
+  flagged. Every rule has tests for commands it must catch and commands it
+  must leave alone. On six real local Claude Code sessions it found 88
+  commands, among them real force pushes, `reset --hard` during rebases and
+  a `curl | sh`. `--check` exits 1 on a high finding.
+
 ## 0.19.1 — 2026-09-22
 
 ### Changed

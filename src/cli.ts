@@ -102,6 +102,7 @@ import {
   writeSession,
   writeShareState,
 } from "./store.js";
+import { auditEvents, type AuditFinding } from "./audit.js";
 import { clipLine, fileStateAt, printable, timelineLines, usageByModel, usageTotals } from "./state.js";
 import {
   computeStats,
@@ -174,6 +175,11 @@ usage:
   agit stats [--by day|model|runtime|project]
                                        store-wide usage across every session;
                                        --since narrows, --price <file> costs it
+  agit audit [<id>] [--check]          flag shell commands that can destroy, rewrite
+                                       or publish (rm -rf, push --force/--all,
+                                       reset --hard, DROP TABLE, FLUSHALL, curl|sh,
+                                       publish, ...); every session without an id;
+                                       --check exits 1 on a high finding
   agit grep <pattern>                  search every imported session; --type
                                        narrows to one event type, --path matches
                                        file paths only, --regex, -s case-sensitive
@@ -494,6 +500,8 @@ async function main(): Promise<number> {
       return cmdLink(opts);
     case "redact":
       return cmdRedact(opts);
+    case "audit":
+      return cmdAudit(opts);
     case "grep":
       return cmdGrep(opts);
     case "export":
@@ -2705,6 +2713,72 @@ function cmdStats(opts: Opts): number {
   }
   console.log("(files = lower bound: structured edits only — shell-driven changes are not tracked)");
   return 0;
+}
+
+/**
+ * `agit audit [<id>]`: the shell commands that can destroy, rewrite or
+ * publish something, per session. Command text only: a finding is a shape
+ * worth a look, not a proven effect, and the report says so.
+ */
+function cmdAudit(opts: Opts): number {
+  let sessions: { id: string; events: AgitEvent[] }[];
+  if (opts.args[0] !== undefined) {
+    const id = requireId(opts);
+    sessions = [{ id, events: readSessionEvents(opts.dir, id) }];
+  } else {
+    sessions = allSessions(opts);
+  }
+  const report = sessions.map(({ id, events }) => {
+    let runtime: string;
+    try {
+      runtime = readSessionMeta(opts.dir, id)?.adapter.name ?? "";
+    } catch {
+      runtime = "";
+    }
+    return { id, runtime, findings: auditEvents(events) };
+  });
+  const all: AuditFinding[] = report.flatMap((r) => r.findings);
+  const high = all.filter((f) => f.severity === "high").length;
+
+  if (opts.json) {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          sessions: report.map((r) => ({ id: r.id, runtime: r.runtime, findings: r.findings })),
+          totals: { sessions: report.length, findings: all.length, high, medium: all.length - high },
+          note: "matched on command text; a finding is not proof the command had that effect",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    return opts.check && high > 0 ? 1 : 0;
+  }
+
+  for (const r of report) {
+    if (r.findings.length === 0) continue;
+    const h = r.findings.filter((f) => f.severity === "high").length;
+    console.log(
+      `${r.id.slice(0, 8)}  ${r.runtime || "?"}  ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}${h > 0 ? ` (${h} high)` : ""}`,
+    );
+    for (const f of r.findings) {
+      const ran = f.outcome === "ok" ? "ran" : f.outcome === "error" ? "ran, errored" : "no result in log";
+      console.log(
+        `  ${f.severity.toUpperCase().padEnd(6)}  seq ${String(f.seq).padEnd(5)} ${f.rule.padEnd(28)} ${ran}`,
+      );
+      console.log(
+        `          $ ${clipLine(f.command.split("\n")[0] ?? "", 110)}${f.command.includes("\n") ? " …" : ""}`,
+      );
+      console.log(`          ${f.why}`);
+    }
+    console.log("");
+  }
+  const n = report.length;
+  console.log(
+    `${all.length} finding${all.length === 1 ? "" : "s"} (${high} high) in ${n} session${n === 1 ? "" : "s"}` +
+      " — matched on command text: a finding is a command worth a look, not proof of its effect",
+  );
+  return opts.check && high > 0 ? 1 : 0;
 }
 
 /** The format for everyone else: the log to stdout, no CLI linkage required. */
