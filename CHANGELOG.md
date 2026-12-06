@@ -3,6 +3,23 @@
 Notable changes to agit. The event format itself is versioned separately
 (SPEC.md §11); a spec bump is always called out here in bold.
 
+## Unreleased
+
+### Added
+
+- **`agit import --entire [repo]` imports Entire's checkpoints.**
+  [Entire](https://github.com/entireio/cli) stores each session's
+  transcript inside the repository, either as one ref per checkpoint
+  (`refs/entire/checkpoints/<shard>/<id>`, its default since 0.10.0) or on
+  one `entire/checkpoints/v1` branch (`<id[:2]>/<id[2:]>/`). The transcript
+  (`<n>/full.jsonl`) is in the agent's own format, so agit reads it out of
+  git, oldest checkpoint first so a later one extends the same session, and
+  imports it with the usual adapter, redaction and chain. `meta.json`
+  records `<rev>:<path>` as the source. Read-only: nothing is written to
+  the repository or fetched. Checked against three real Claude Code
+  checkpoints written by Entire 0.11.4: token totals match Entire's own
+  `metadata.json`, and a second run reports every session unchanged.
+
 ## 0.19.1 — 2026-09-22
 
 ### Changed
