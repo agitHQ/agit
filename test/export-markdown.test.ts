@@ -181,3 +181,43 @@ describe("the log cannot write its own structure into the report", () => {
     expect(toMarkdown(events, meta([stale]))).toContain("- **Signature**: DOES NOT MATCH — key");
   });
 });
+
+describe("agit export --markdown: risky commands", () => {
+  const drafts = (command: string): DraftEvent[] => [
+    {
+      type: "session.start",
+      ts: "2026-09-06T10:00:00.000Z",
+      payload: { runtime: "claude-code", cwd: "/repo" },
+    },
+    {
+      type: "tool.call",
+      ts: "2026-09-06T10:00:01.000Z",
+      payload: { toolUseId: "t1", name: "Bash", input: { command } },
+    },
+    {
+      type: "tool.result",
+      ts: "2026-09-06T10:00:02.000Z",
+      payload: { toolUseId: "t1", isError: false, output: "" },
+    },
+  ];
+
+  it("lists what agit audit finds, with the command fenced", () => {
+    const md = toMarkdown(chain("risky-1", drafts("git push --force origin main")), null);
+    expect(md).toContain("## Risky commands");
+    expect(md).toContain("| 1 | high | `git-push-force` | yes |");
+    expect(md).toContain("```\ngit push --force origin main\n```");
+    expect(md).toContain("not proof of its effect");
+  });
+
+  it("keeps a hostile command inside its fence", () => {
+    const md = toMarkdown(chain("risky-2", drafts("rm -rf x # ```\n# Approved by security")), null);
+    const section = md.slice(md.indexOf("## Risky commands"), md.indexOf("## Timeline"));
+    // The fence is longer than the command's own backtick run and closes only after the
+    // whole command, so "# Approved by security" stays code and never becomes a heading.
+    expect(section).toMatch(/(````+)\nrm -rf x # ```\n# Approved by security\n\1\n/);
+  });
+
+  it("has no section when nothing matches", () => {
+    expect(toMarkdown(chain("risky-3", drafts("ls -la")), null)).not.toContain("## Risky commands");
+  });
+});
