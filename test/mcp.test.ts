@@ -126,6 +126,7 @@ describe("MCP handshake (#66)", () => {
     const r = handleMessage(store, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     const names = (r?.result as { tools: { name: string; inputSchema: unknown }[] }).tools.map((t) => t.name);
     expect(names.sort()).toEqual([
+      "agit_audit",
       "agit_diff",
       "agit_grep",
       "agit_list",
@@ -144,6 +145,44 @@ describe("MCP handshake (#66)", () => {
   it("rejects an unknown method and a malformed request", () => {
     expect(handleMessage(store, { jsonrpc: "2.0", id: 1, method: "no/such" })?.error?.code).toBe(-32601);
     expect(handleMessage(store, { id: 1, method: "tools/list" })?.error?.code).toBe(-32600);
+  });
+});
+
+describe("agit_audit", () => {
+  it("finds the demo's `cat .env` across every session, with the session, seq and whether it ran", () => {
+    const d = call(store, "agit_audit") as {
+      sessions: number;
+      total: number;
+      findings: {
+        session: string;
+        verified: boolean;
+        seq: number;
+        rule: string;
+        severity: string;
+        ran: string;
+        command: string;
+      }[];
+      meaning: string;
+    };
+    expect(d.sessions).toBe(2);
+    expect(d.total).toBe(1);
+    expect(d.findings[0]).toMatchObject({
+      session: "demo-ratelimit-0001",
+      verified: true,
+      rule: "print-secrets",
+      severity: "medium",
+      ran: "ok",
+    });
+    expect(d.findings[0]!.command).toContain("cat .env");
+    expect(d.meaning).toMatch(/not proof of its effect/);
+  });
+
+  it("narrows to one session by id prefix, and by severity", () => {
+    expect((call(store, "agit_audit", { id: "demo" }) as { total: number }).total).toBe(1);
+    expect((call(store, "agit_audit", { severity: "high" }) as { total: number }).total).toBe(0);
+    expect(callError(store, "agit_audit", { severity: "critical" })).toMatch(
+      /severity must be "high" or "medium"/,
+    );
   });
 });
 
