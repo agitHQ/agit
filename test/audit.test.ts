@@ -127,6 +127,10 @@ describe("shellView", () => {
 });
 
 describe("commandText", () => {
+  it("does not read a Workflow tool's JavaScript `script` as a shell command", () => {
+    expect(commandText({ script: "rows.sort((a, b) => b.x - a.x); exec('rm -rf /')" })).toBeNull();
+  });
+
   it("reads a command string, an argv array, or nothing", () => {
     expect(commandText({ command: "ls -la" })).toBe("ls -la");
     expect(commandText({ command: ["bash", "-lc", "rm -rf x"] })).toBe("bash -lc rm -rf x");
