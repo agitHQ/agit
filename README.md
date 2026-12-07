@@ -110,7 +110,10 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   and a command that runs an inline program (`python - <<PY`, `node -e`) is
   counted as unreadable rather than read. No event is stored, so nothing
   here can be mistaken for a verified edit (SPEC §5.7). The Markdown report
-  and the `agit_show` MCP tool carry the same list.
+  and the `agit_show` MCP tool carry the same list, and the `export-html`
+  viewer marks each writing command `✎`, shows its writes in the detail
+  pane, and lists the paths under Files as "Shell writes (inferred)", each
+  a link to the command that last touched it.
 - **`agit stats`** — store-wide usage across every session and runtime:
   tokens, cache reads and writes, API calls, sessions and files touched,
   grouped `--by day|model|runtime|project` and narrowed with `--since`.

@@ -200,7 +200,17 @@ describe("renderSessionHtml", () => {
 describe("renderSessionHtml: risky commands", () => {
   const data = (
     html: string,
-  ): { audit: Record<string, Record<string, { rule: string; severity: string }[]>> } =>
+  ): {
+    audit: Record<string, Record<string, { rule: string; severity: string }[]>>;
+    shell: Record<
+      string,
+      {
+        writes: { seq: number; op: string; path: string }[];
+        paths: { path: string; last: string }[];
+        opaque: number;
+      }
+    >;
+  } =>
     JSON.parse(
       html
         .slice(html.indexOf('id="session-data">') + 'id="session-data">'.length, html.indexOf("</script>"))
@@ -228,5 +238,32 @@ describe("renderSessionHtml: risky commands", () => {
     const evs = [event(0, "session.start", { runtime: "claude-code" })];
     expect(data(renderSessionHtml(evs)).audit).toEqual({ "test-session": {} });
     expect(renderSessionHtml(evs)).toBe(renderSessionHtml(evs));
+  });
+
+  it("embeds the inferred shell writes apart from the structured files, with the viewer's label", () => {
+    const html = renderSessionHtml([
+      event(0, "session.start", { runtime: "claude-code" }),
+      event(1, "tool.call", {
+        toolUseId: "t1",
+        name: "Bash",
+        input: { command: "cd app && sed -i s/a/b/ x.ts" },
+      }),
+      event(2, "tool.call", {
+        toolUseId: "t2",
+        name: "Bash",
+        input: { command: "python - <<PY\nopen('y','w')\nPY" },
+      }),
+      event(3, "tool.call", { toolUseId: "t3", name: "Bash", input: { command: "rm app/x.ts" } }),
+    ]);
+    const shell = data(html).shell["test-session"]!;
+    expect(shell.writes.map((w) => [w.seq, w.op, w.path])).toEqual([
+      [1, "write", "app/x.ts"],
+      [3, "delete", "app/x.ts"],
+    ]);
+    expect(shell.paths).toEqual([{ path: "app/x.ts", last: "delete", seqs: [1, 3] }]);
+    expect(shell.opaque).toBe(1);
+    expect(html).toContain('id="slist"');
+    expect(html).toContain("Shell writes (inferred)");
+    expect(html).toContain("not file events, not hash-verified");
   });
 });

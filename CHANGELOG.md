@@ -38,7 +38,8 @@ Notable changes to agit. The event format itself is versioned separately
   directories) took 790 findings to 541, leaving plain `-f` pushes and
   pushes to `main` in the report.
 - **Shell writes, inferred (#1), without a spec change.** `agit show`, the
-  Markdown report and the `agit_show` MCP tool list the paths a session's
+  Markdown report, the `export-html` viewer and the `agit_show` MCP tool
+  list the paths a session's
   shell commands wrote, appended to, deleted or moved, read from the
   literal command text at read time. Nothing is stored and no event type is
   added, so the SPEC §5.7 lower bound stands and nothing inferred can pass
