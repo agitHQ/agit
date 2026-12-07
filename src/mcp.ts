@@ -35,7 +35,7 @@
 
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { auditEvents } from "./audit.js";
+import { auditEvents, readAuditConfig } from "./audit.js";
 import { verifyChain } from "./format/verify.js";
 import { EVENT_TYPES, isEventType, type AgitEvent, type Json } from "./format/events.js";
 import { buildMatcher, grepEvents, GrepPatternError, type GrepHit } from "./grep.js";
@@ -274,6 +274,7 @@ function doAudit(dir: string, args: Record<string, unknown>): unknown {
   }
   const wanted = str(args.id);
   const ids = wanted !== undefined ? [resolveSessionId(dir, wanted)] : listSessionIds(dir);
+  const cfg = readAuditConfig(dir);
   const findings: unknown[] = [];
   let total = 0;
   const unreadable: string[] = [];
@@ -286,7 +287,7 @@ function doAudit(dir: string, args: Record<string, unknown>): unknown {
       continue;
     }
     const verified = statusOf(dir, id).verified;
-    for (const f of auditEvents(events)) {
+    for (const f of auditEvents(events, cfg)) {
       if (only !== undefined && f.severity !== only) continue;
       total++;
       if (findings.length >= MAX_AUDIT_FINDINGS) continue;
@@ -311,6 +312,7 @@ function doAudit(dir: string, args: Record<string, unknown>): unknown {
     total,
     ...(total > findings.length ? { truncated: `showing the first ${findings.length} of ${total}` } : {}),
     ...(unreadable.length > 0 ? { unreadable } : {}),
+    ...(cfg.path !== null ? { config: cfg.path } : {}),
     meaning:
       "Matched on command text: each is a command worth a look, not proof of its effect. `ran` comes " +
       "from the session's own tool.result.",

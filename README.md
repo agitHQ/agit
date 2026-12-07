@@ -135,6 +135,33 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   proven effect, and it says so; a heredoc body that is a program, a file or
   a commit message is not read as shell unless a shell runs it. `--json` for
   tools; `--check` exits 1 on a high finding, for CI.
+
+  A project tunes it in `.agit/audit.json`; `agit audit --rules` prints what
+  is in force:
+
+  ```json
+  {
+    "rules": [
+      { "id": "prod-deploy", "severity": "high", "why": "ships to production",
+        "regex": "\\bfly deploy\\b.*--app [\\w-]*prod" }
+    ],
+    "disable": ["print-secrets"],
+    "allow": [
+      { "rule": "git-push-force",
+        "regex": "git push (?!.*\\b(?:main|master)\\b)[^;&|]*--force-with-lease[^;&|]*" }
+    ]
+  }
+  ```
+
+  An `allow` regex must match **all** of the command the rule matched: the
+  whole recorded command, or each `&&` / `;` / `|` part of it the rule
+  matches, minus trailing output redirections (`> log`, `2>&1`). So the
+  entry above allows `cd repo && git push --force-with-lease origin feat/x
+  2>&1 | tail -2`, but not a force push to `main`, and an allow entry for
+  one rule never hides another rule's match chained after it. Unknown keys,
+  unknown rule ids and bad regexes are errors (exit 2), never a silent
+  fallback. The Markdown report, the HTML viewer and the `agit_audit` MCP
+  tool follow the same file.
 - **`agit verify <id>`** — validate the hash chain; reports the first broken
   link, and detects truncation via `meta.json`.
 - **`agit blame <file>`** and **`agit why <file>:<line>`** — from a line of

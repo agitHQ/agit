@@ -24,6 +24,9 @@ describe("audit rules: what each must catch", () => {
     ["rm -fr /tmp/x", "rm-recursive-force"],
     ["rm -r -f node_modules", "rm-recursive-force"],
     ["rm --recursive --force dist", "rm-recursive-force"],
+    ["rm -f build-dbg2 -r", "rm-recursive-force"],
+    ["sudo rm -rf /var/cache/x", "rm-recursive-force"],
+    ['rm -rf "$S"', "rm-recursive-force"],
     ["git push --force origin main", "git-push-force"],
     ["git push -f", "git-push-force"],
     ["git push --force-with-lease origin HEAD", "git-push-force"],
@@ -68,6 +71,10 @@ describe("audit rules: what each must leave alone", () => {
   const quiet = [
     "rm -r build", // recursive, but it prompts on write-protected files
     "rm -f stale.lock", // forced, but not recursive
+    "rm -f bench/results/netlib-full-73e5afe-perf", // -perf is part of a name, not flags
+    "rm -q bench/a-before.csv bench/a-after.csv",
+    "rm -f a-r", // nor is -r at the end of one
+    "git rm -r -f --cached vendor", // git keeps what git rm removes
     "git push origin main",
     "git push -n origin main", // -n is --dry-run for push
     "git push --tags",
@@ -258,7 +265,7 @@ describe("agit audit (CLI)", () => {
 
     const j = agit(["audit", "--json", "--dir", store]);
     const parsed = JSON.parse(j.out);
-    expect(parsed.totals).toEqual({ sessions: 1, findings: 1, high: 1, medium: 0 });
+    expect(parsed.totals).toEqual({ sessions: 1, findings: 1, high: 1, medium: 0, allowed: 0 });
     expect(parsed.sessions[0].findings[0]).toMatchObject({
       rule: "git-push-force",
       severity: "high",

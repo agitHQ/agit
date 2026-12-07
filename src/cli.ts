@@ -102,7 +102,14 @@ import {
   writeSession,
   writeShareState,
 } from "./store.js";
-import { auditEvents, type AuditFinding } from "./audit.js";
+import {
+  AUDIT_RULES,
+  auditSession,
+  AuditConfigError,
+  readAuditConfig,
+  type AuditConfig,
+  type AuditFinding,
+} from "./audit.js";
 import { clipLine, fileStateAt, printable, timelineLines, usageByModel, usageTotals } from "./state.js";
 import {
   computeStats,
@@ -179,7 +186,10 @@ usage:
                                        or publish (rm -rf, push --force/--all,
                                        reset --hard, DROP TABLE, FLUSHALL, curl|sh,
                                        publish, ...); every session without an id;
-                                       --check exits 1 on a high finding
+                                       --check exits 1 on a high finding;
+                                       .agit/audit.json adds rules, disables
+                                       them, allows known-safe commands;
+                                       --rules lists the rules in force
   agit grep <pattern>                  search every imported session; --type
                                        narrows to one event type, --path matches
                                        file paths only, --regex, -s case-sensitive
@@ -311,6 +321,7 @@ interface Opts {
   thread?: string;
   redactPatterns?: string;
   check: boolean;
+  listRules: boolean;
   tag?: string;
   runtime?: string;
   project?: string;
@@ -359,6 +370,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     config: false,
     trustedProxies: [],
     check: false,
+    listRules: false,
     keepTagged: false,
     noGit: false,
     insecure: false,
@@ -430,6 +442,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     else if (a === "--thread") opts.thread = need("--thread");
     else if (a === "--redact-patterns") opts.redactPatterns = need("--redact-patterns");
     else if (a === "--check") opts.check = true;
+    else if (a === "--rules") opts.listRules = true;
     else if (a === "--tag") opts.tag = need("--tag");
     else if (a === "--runtime") opts.runtime = need("--runtime");
     else if (a === "--project") opts.project = need("--project");
@@ -2720,7 +2733,53 @@ function cmdStats(opts: Opts): number {
  * publish something, per session. Command text only: a finding is a shape
  * worth a look, not a proven effect, and the report says so.
  */
+/** `.agit/audit.json` for this store, or null after printing why it is unusable. */
+function auditConfigFor(opts: Opts): AuditConfig | null {
+  try {
+    return readAuditConfig(opts.dir);
+  } catch (err) {
+    console.error(err instanceof AuditConfigError ? err.message : String(err));
+    return null;
+  }
+}
+
 function cmdAudit(opts: Opts): number {
+  const cfg = auditConfigFor(opts);
+  if (cfg === null) return 2;
+  if (opts.listRules) {
+    const builtin = new Set(AUDIT_RULES.map((r) => r.id));
+    if (opts.json) {
+      process.stdout.write(
+        JSON.stringify(
+          {
+            config: cfg.path,
+            rules: cfg.rules.map((r) => ({
+              id: r.id,
+              severity: r.severity,
+              why: r.why,
+              source: builtin.has(r.id) ? "built-in" : "project",
+            })),
+            disabled: AUDIT_RULES.filter((r) => !cfg.rules.includes(r)).map((r) => r.id),
+            allow: cfg.allow.map((a) => ({ rule: a.rule ?? null, regex: a.source })),
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+      return 0;
+    }
+    console.log(
+      cfg.path === null ? "built-in rules (no .agit/audit.json)" : `rules from built-ins + ${cfg.path}`,
+    );
+    for (const r of cfg.rules) {
+      console.log(
+        `  ${r.severity.padEnd(6)}  ${r.id.padEnd(28)} ${builtin.has(r.id) ? "" : "[project] "}${r.why}`,
+      );
+    }
+    for (const r of AUDIT_RULES.filter((r) => !cfg.rules.includes(r))) console.log(`  off     ${r.id}`);
+    for (const a of cfg.allow) console.log(`  allow   ${(a.rule ?? "*").padEnd(28)} ^(?:${a.source})$`);
+    return 0;
+  }
   let sessions: { id: string; events: AgitEvent[] }[];
   if (opts.args[0] !== undefined) {
     const id = requireId(opts);
@@ -2735,8 +2794,9 @@ function cmdAudit(opts: Opts): number {
     } catch {
       runtime = "";
     }
-    return { id, runtime, findings: auditEvents(events) };
+    return { id, runtime, ...auditSession(events, cfg) };
   });
+  const allowed = report.reduce((n, r) => n + r.allowed, 0);
   const all: AuditFinding[] = report.flatMap((r) => r.findings);
   const high = all.filter((f) => f.severity === "high").length;
 
@@ -2745,7 +2805,8 @@ function cmdAudit(opts: Opts): number {
       JSON.stringify(
         {
           sessions: report.map((r) => ({ id: r.id, runtime: r.runtime, findings: r.findings })),
-          totals: { sessions: report.length, findings: all.length, high, medium: all.length - high },
+          totals: { sessions: report.length, findings: all.length, high, medium: all.length - high, allowed },
+          config: cfg.path,
           note: "matched on command text; a finding is not proof the command had that effect",
         },
         null,
@@ -2776,6 +2837,7 @@ function cmdAudit(opts: Opts): number {
   const n = report.length;
   console.log(
     `${all.length} finding${all.length === 1 ? "" : "s"} (${high} high) in ${n} session${n === 1 ? "" : "s"}` +
+      (allowed > 0 ? `, ${allowed} allowed by ${cfg.path}` : "") +
       " — matched on command text: a finding is a command worth a look, not proof of its effect",
   );
   return opts.check && high > 0 ? 1 : 0;
@@ -3059,7 +3121,9 @@ function cmdExport(opts: Opts): number {
     if (!refuseUnredacted(opts, id, "export")) return 1;
     const events = readSessionEvents(opts.dir, id);
     const meta = readSessionMeta(opts.dir, id);
-    process.stdout.write(toMarkdown(events, meta));
+    const audit = auditConfigFor(opts);
+    if (audit === null) return 2;
+    process.stdout.write(toMarkdown(events, meta, audit));
     return 0;
   }
 
@@ -3119,7 +3183,9 @@ function cmdExportHtml(opts: Opts): number {
     at === undefined ? collectRelatedSessions(opts, id, events) : { related: {}, skipped: [] };
 
   // meta.json describes the whole log; a prefix must not claim its head.
-  const html = renderSessionHtml(events, at === undefined ? meta : null, related);
+  const audit = auditConfigFor(opts);
+  if (audit === null) return 2;
+  const html = renderSessionHtml(events, at === undefined ? meta : null, related, audit);
   writeFileSync(outPath, html, "utf8");
   const bytes = Buffer.byteLength(html, "utf8");
 
