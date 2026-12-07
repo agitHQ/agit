@@ -102,6 +102,7 @@ import {
   writeSession,
   writeShareState,
 } from "./store.js";
+import { EntireError, scanEntireCheckpoints } from "./entire.js";
 import { auditEvents, type AuditFinding } from "./audit.js";
 import { clipLine, fileStateAt, printable, timelineLines, usageByModel, usageTotals } from "./state.js";
 import {
@@ -150,6 +151,9 @@ usage:
                                        its transcript, dated from the timeline
                                        beside it where the transcript is not
   agit import --latest                 import the most recently written session
+  agit import --entire [repo]          import the sessions Entire checkpointed in a
+                                       git repo (refs/entire/checkpoints/*, or the
+                                       entire/checkpoints/v1 branch); default: here
   agit ls [--tag T] [--runtime R]      list imported sessions; --sort orders by
          [--project P] [--sort KEY]    started (default), events, files or id
   agit tag <id> <tag>                  tag a session (--remove <tag> to drop one)
@@ -288,6 +292,7 @@ interface Opts {
   byModel: boolean;
   all: boolean;
   latest: boolean;
+  entire: boolean;
   since?: number;
   json: boolean;
   yes: boolean;
@@ -345,6 +350,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     byModel: false,
     all: false,
     latest: false,
+    entire: false,
     json: false,
     yes: false,
     noRedact: false,
@@ -400,6 +406,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     else if (a === "--by-model") opts.byModel = true;
     else if (a === "--all") opts.all = true;
     else if (a === "--latest") opts.latest = true;
+    else if (a === "--entire") opts.entire = true;
     else if (a === "--since") {
       const ms = parseSince(need(a));
       if (ms === null) {
@@ -728,6 +735,8 @@ function importNativeLog(
   redactCfg: RedactionConfig,
   base?: BaseTree,
   select?: string,
+  /** Byte size of a source that is not a file on disk (a blob read out of git). */
+  size?: number,
 ): ImportOutcome {
   const sha256 =
     input.kind === "text"
@@ -818,7 +827,7 @@ function importNativeLog(
     source: {
       path,
       sha256,
-      bytes: statSync(path).size,
+      bytes: size ?? statSync(path).size,
       records: converted.records,
       ...(select !== undefined ? { select } : {}),
     },
@@ -1040,6 +1049,18 @@ function cmdRedact(opts: Opts): number {
 }
 
 function cmdImport(opts: Opts): number {
+  if (opts.entire) {
+    if (opts.all || opts.latest || opts.since !== undefined) {
+      const flag = opts.all ? "--all" : opts.latest ? "--latest" : "--since";
+      console.error(`agit import --entire reads one repository's checkpoints; drop ${flag}.`);
+      return 2;
+    }
+    if (opts.args.length > 1) {
+      console.error("usage: agit import --entire [repo]   (one repository; default: the current directory)");
+      return 2;
+    }
+    return cmdImportEntire(opts, resolve(opts.args[0] ?? "."));
+  }
   if (opts.all || opts.latest || opts.since !== undefined) {
     // Discovery walks every runtime's log directory; a path alongside it
     // would be silently ignored, and the caller would read "45 imported" as
@@ -1252,6 +1273,74 @@ function ago(mtimeMs: number): string {
   const h = Math.round(m / 60);
   if (h < 36) return `${h}h ago`;
   return `${Math.round(h / 24)}d ago`;
+}
+
+/**
+ * `agit import --entire [repo]`: the session transcripts Entire checkpointed
+ * into a git repository, read out of git and imported like any native log.
+ * Oldest first, so a later checkpoint of the same session extends the import
+ * of an earlier one; a checkpoint that cannot be read is listed, not guessed.
+ */
+function cmdImportEntire(opts: Opts, repoDir: string): number {
+  if (!existsSync(repoDir)) {
+    console.error(`no such directory: ${repoDir}`);
+    return 1;
+  }
+  let scan;
+  try {
+    scan = scanEntireCheckpoints(repoDir);
+  } catch (err) {
+    console.error(err instanceof EntireError ? `${repoDir}: ${err.message}` : String(err));
+    return 1;
+  }
+  for (const line of scan.skipped) console.log(`  skipped    ${line}`);
+  if (scan.legacyShadowBranches.length > 0) {
+    // Not sessions, so never imported; named because a routine
+    // `git push --all` or `--mirror` publishes them, unredacted.
+    const n = scan.legacyShadowBranches.length;
+    console.log(
+      `  warning    ${n} legacy Entire shadow branch${n === 1 ? "" : "es"} (${scan.legacyShadowBranches.join(", ")}): ` +
+        "older Entire versions kept raw, unredacted working-tree snapshots there. They are not imported. " +
+        "`git push --all` or `--mirror` would publish them; `entire doctor --force` deletes them.",
+    );
+  }
+  if (scan.transcripts.length === 0) {
+    console.error(
+      scan.checkpoints === 0
+        ? `no Entire checkpoints in ${repoDir} (looked at ${scan.looked.join(" and ")})`
+        : `${scan.checkpoints} Entire checkpoint${scan.checkpoints === 1 ? "" : "s"} in ${repoDir}, but no readable session transcript`,
+    );
+    return 1;
+  }
+  console.log(
+    `${repoDir}: ${scan.checkpoints} Entire checkpoint${scan.checkpoints === 1 ? "" : "s"}, ${scan.transcripts.length} session transcript${scan.transcripts.length === 1 ? "" : "s"}\n`,
+  );
+  const base = baseTreeFor(opts);
+  if (base === null) return 2;
+  const redactCfg = redactionConfigFor(opts);
+  if (redactCfg === null) return 2;
+  const known = knownSources(opts.dir);
+  const tally = newTally();
+  for (const t of scan.transcripts) {
+    const raw = t.raw.replace(/^\uFEFF/, "");
+    const lines = raw.split("\n").filter((l) => l.trim() !== "");
+    try {
+      const outcome = importNativeLog(
+        opts,
+        t.where,
+        { kind: "text", raw, lines },
+        known,
+        redactCfg,
+        base,
+        undefined,
+        Buffer.byteLength(t.raw, "utf8"),
+      );
+      printTallyLine(tally, outcome, t.agent || "entire", t.where);
+    } catch (err) {
+      tallyError(tally, t.where, err);
+    }
+  }
+  return printTallySummary(opts, tally);
 }
 
 /**

@@ -74,7 +74,15 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   `--latest`
   takes just the most recent one; `--since 7d` bounds the scan. A directory
   listing plus the ordinary import — no daemon, no hooks — and last month's
-  sessions are found the same way as today's.
+  sessions are found the same way as today's. `agit import --entire [repo]`
+  reads the sessions [Entire](https://github.com/entireio/cli) checkpointed
+  into a git repository — the per-checkpoint refs
+  (`refs/entire/checkpoints/*`) and the older `entire/checkpoints/v1`
+  branch — straight out of git, oldest first, and imports each agent
+  transcript with the adapter that recognizes it. Entire has already
+  redacted those transcripts; agit's own redaction runs over them as well.
+  A checkpoint whose metadata or transcript cannot be read is listed as
+  skipped, never guessed at.
   Deterministic: the same input always produces byte-identical output.
   Credential-looking strings are redacted on the way in (see
   [SPEC.md section 8](SPEC.md) for exactly what is and isn't caught).
