@@ -36,6 +36,7 @@
 import { createHash } from "node:crypto";
 import { auditEvents, DEFAULT_AUDIT, type AuditConfig } from "./audit.js";
 import type { AgitEvent, Json, SessionMeta } from "./format/events.js";
+import { byPath, SHELL_WRITES_NOTE, shellWrites } from "./shellwrites.js";
 import { fileStateAt } from "./state.js";
 import { verifySignature } from "./sign.js";
 
@@ -839,6 +840,33 @@ export function toMarkdown(
     out.push(
       "> Structured edits only (SPEC §5.7): a file changed through a shell command leaves no record, " +
         "so this is a lower bound on what the session touched, not the complete set.",
+      "",
+    );
+  }
+
+  // Shell writes: inferred from command text, never mixed into the table
+  // above, and labelled as inference in the heading and the note.
+  const shell = shellWrites(events);
+  const shellPaths = byPath(shell.writes);
+  if (shellPaths.length > 0) {
+    const MAX_ROWS = 300;
+    out.push("## Shell writes (inferred)", "");
+    out.push("| Last | Path | Seqs |", "|---|---|---|");
+    for (const p of shellPaths.slice(0, MAX_ROWS)) {
+      const seqs =
+        p.seqs.length <= 6
+          ? p.seqs.join(", ")
+          : `${p.seqs.slice(0, 5).join(", ")}, … ${p.seqs[p.seqs.length - 1]} (${p.seqs.length})`;
+      out.push(`| ${p.last} | ${cell(inlineCode(p.path))} | ${seqs} |`);
+    }
+    if (shellPaths.length > MAX_ROWS) out.push("", `${shellPaths.length - MAX_ROWS} more paths not shown.`);
+    out.push("");
+    out.push(
+      `> ${SHELL_WRITES_NOTE.charAt(0).toUpperCase()}${SHELL_WRITES_NOTE.slice(1)}.` +
+        (shell.opaque.length > 0
+          ? ` ${shell.opaque.length} command${shell.opaque.length === 1 ? "" : "s"} ran an inline program ` +
+            "(`python - <<PY`, `node -e`) whose writes cannot be read from the text."
+          : ""),
       "",
     );
   }

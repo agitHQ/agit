@@ -100,6 +100,17 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   per-file diffstat. `--by-model` splits it: what each model cost and how
   many files its edits touched. Tokens are exact; file attribution credits
   an edit to the model named by the nearest preceding event, and says so.
+  Below the structured edits it lists the paths shell commands wrote,
+  appended to, deleted or moved — **inferred from the command text**, kept
+  apart from the file list and labelled as inference: literal targets of
+  `>`, `>>`, `tee`, `sed -i`, `rm`, `mv`, `cp` and `touch`, joined onto a
+  `cd` earlier in the same command, read inside `bash -c '…'` too. Commands
+  are tokenized with shell quoting, so `node -e "a > b.x"` is not a write to
+  `b.x`; targets built from `$VARS`, globs or `~` are skipped, not guessed;
+  and a command that runs an inline program (`python - <<PY`, `node -e`) is
+  counted as unreadable rather than read. No event is stored, so nothing
+  here can be mistaken for a verified edit (SPEC §5.7). The Markdown report
+  and the `agit_show` MCP tool carry the same list.
 - **`agit stats`** — store-wide usage across every session and runtime:
   tokens, cache reads and writes, API calls, sessions and files touched,
   grouped `--by day|model|runtime|project` and narrowed with `--since`.

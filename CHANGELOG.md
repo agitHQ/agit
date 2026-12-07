@@ -37,6 +37,20 @@ Notable changes to agit. The event format itself is versioned separately
   two entries (force-with-lease off `main`/`master`, `rm -rf` of build
   directories) took 790 findings to 541, leaving plain `-f` pushes and
   pushes to `main` in the report.
+- **Shell writes, inferred (#1), without a spec change.** `agit show`, the
+  Markdown report and the `agit_show` MCP tool list the paths a session's
+  shell commands wrote, appended to, deleted or moved, read from the
+  literal command text at read time. Nothing is stored and no event type is
+  added, so the SPEC §5.7 lower bound stands and nothing inferred can pass
+  for a verified edit; every view labels it as inference. A quote-aware
+  tokenizer keeps program text such as `node -e "a > b.x"` from reading as a
+  redirect (the false positive the #1 investigation hit); only literal
+  targets count; `cd` earlier in the command and `bash -c '…'` / `wsl -e sh
+  -c` bodies are followed; commands that run an inline program are counted
+  as unreadable. Over 8 real local sessions (23,367 shell calls): 3,437
+  inferred writes (1,542 `>`, 684 `rm`, 511 `sed -i`, 318 `>>`, 294 `cp`)
+  to 2,295 distinct paths, against 1,487 files those sessions edited
+  through structured tools; 3,781 commands ran an inline program.
 
 ### Fixed
 
