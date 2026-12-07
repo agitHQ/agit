@@ -7,6 +7,24 @@ Notable changes to agit. The event format itself is versioned separately
 
 ### Added
 
+- **`agit import --entire [repo]` imports Entire's checkpoints.**
+  [Entire](https://github.com/entireio/cli) stores each session's
+  transcript inside the repository, either as one ref per checkpoint
+  (`refs/entire/checkpoints/<shard>/<id>`, its default since 0.10.0) or on
+  one `entire/checkpoints/v1` branch (`<id[:2]>/<id[2:]>/`). The transcript
+  (`<n>/full.jsonl`) is in the agent's own format, so agit reads it out of
+  git, oldest checkpoint first so a later one extends the same session, and
+  imports it with the usual adapter, redaction and chain. `meta.json`
+  records `<rev>:<path>` as the source. Read-only: nothing is written to
+  the repository or fetched. Checked against three real Claude Code
+  checkpoints written by Entire 0.11.4: token totals match Entire's own
+  `metadata.json`, and a second run reports every session unchanged.
+- **The same scan names Entire's legacy shadow branches.** Entire before
+  0.11.5 left an `entire/<commit>-<worktree>` branch per agent turn holding
+  a raw, unredacted snapshot of the working tree, and upgrades keep them.
+  They are not sessions and are not imported; `import --entire` lists them
+  with a warning, because a routine `git push --all` or `--mirror`
+  publishes them (measured with Entire 0.13.6's pre-push hook installed).
 - **`agit audit [<id>] [--json] [--check]`.** Lists the shell commands in a
   session, or in every session, that can destroy, rewrite or publish
   something: forced recursive deletes, force or `--all`/`--mirror` pushes,
