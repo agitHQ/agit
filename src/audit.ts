@@ -154,7 +154,9 @@ export const AUDIT_RULES: AuditRule[] = [
   },
 ];
 
-const COMMAND_KEYS = ["command", "cmd", "script"];
+// Not `script`: in Claude Code that key belongs to the Workflow tool, and its
+// value is a JavaScript program, which would read as shell text.
+const COMMAND_KEYS = ["command", "cmd"];
 
 /**
  * The command text a shell-style tool call carries, whatever the runtime
