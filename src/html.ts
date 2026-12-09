@@ -1,5 +1,6 @@
 import { auditEvents, DEFAULT_AUDIT, type AuditConfig } from "./audit.js";
 import type { AgitEvent, SessionMeta } from "./format/events.js";
+import { byPath, shellWrites, type ShellWrite, type ShellWrittenPath } from "./shellwrites.js";
 
 /**
  * Other sessions to embed alongside the primary one, keyed by session id —
@@ -29,10 +30,21 @@ export function renderSessionHtml(
     }
     audit[id] = bySeq;
   };
-  addAudit(events);
-  for (const r of Object.values(related ?? {})) addAudit(r.events);
+  // Shell writes inferred from command text (src/shellwrites.ts), per
+  // session: kept out of the structured file list and labelled in the page.
+  const shell: Record<string, { writes: ShellWrite[]; paths: ShellWrittenPath[]; opaque: number }> = {};
+  const addShell = (evs: AgitEvent[]): void => {
+    const id = evs[0]?.session;
+    if (id === undefined) return;
+    const scan = shellWrites(evs);
+    shell[id] = { writes: scan.writes, paths: byPath(scan.writes), opaque: scan.opaque.length };
+  };
+  for (const evs of [events, ...Object.values(related ?? {}).map((r) => r.events)]) {
+    addAudit(evs);
+    addShell(evs);
+  }
 
-  const data = JSON.stringify({ events, meta: meta ?? null, related: related ?? {}, audit })
+  const data = JSON.stringify({ events, meta: meta ?? null, related: related ?? {}, audit, shell })
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026")
@@ -147,6 +159,20 @@ h1 { margin: 0 0 6px; font-size: 18px; }
 .err { background: #2d1b1b; }
 .risk-high { box-shadow: inset 3px 0 0 #f85149; }
 .risk-medium { box-shadow: inset 3px 0 0 #d29922; }
+.writebox {
+  border: 1px solid #388bfd;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  color: #a5d6ff;
+}
+.shellw-file {
+  cursor: pointer;
+  color: #a5d6ff;
+}
+.shellw-file:hover {
+  background: #161b22;
+}
 .riskbox {
   border: 1px solid #f85149;
   border-radius: 6px;
@@ -237,6 +263,7 @@ pre .hunk { color: #d2a8ff; }
     <div class="files">
       <h2>Files</h2>
       <div id="flist" class="muted">No structured file edits.</div>
+      <div id="slist"></div>
     </div>
   </section>
 </main>
@@ -267,6 +294,15 @@ function risksFor(seq) {
   var r = s && Object.prototype.hasOwnProperty.call(s, String(seq)) ? s[String(seq)] : null;
   return Array.isArray(r) ? r : [];
 }
+
+var shells = DATA.shell || {};
+/** Inferred shell writes for an event of the current session, or none. */
+function writesFor(seq) {
+  var s = shells[currentId];
+  if (!s || !Array.isArray(s.writes)) return [];
+  return s.writes.filter(function (w) { return w.seq === seq; });
+}
+var SHELL_NOTE = "inferred from the command text: not file events, not hash-verified";
 
 var currentId = rootId;
 var events = rootId ? sessions[rootId].events : [];
@@ -387,7 +423,9 @@ function addEvent(e) {
   row.appendChild(el("span", "seq", String(e.seq)));
   row.appendChild(el("span", "t", str(e.ts).slice(11, 19)));
   row.appendChild(el("span", "chip " + chipClass(e.type), e.type));
-  row.appendChild(el("span", "sum", (risks.length > 0 ? "⚠ " : "") + summary(e)));
+  var wrote = writesFor(e.seq).length > 0;
+  if (wrote && !row.title) row.title = "shell writes, " + SHELL_NOTE;
+  row.appendChild(el("span", "sum", (risks.length > 0 ? "⚠ " : "") + (wrote ? "✎ " : "") + summary(e)));
 
   row.addEventListener("click", function () {
     select(e.seq);
@@ -450,6 +488,15 @@ function select(seq) {
       });
       box.appendChild(el("div", "muted", "agit audit: matched on command text, a command worth a look, not proof of its effect."));
       detail.appendChild(box);
+    }
+    var wrote = writesFor(e.seq);
+    if (wrote.length > 0) {
+      var wbox = el("div", "writebox");
+      wrote.forEach(function (w) {
+        wbox.appendChild(el("div", "", "✎ " + str(w.op) + "  " + str(w.path) + (w.to ? " → " + str(w.to) : "") + "  (" + str(w.via) + ")"));
+      });
+      wbox.appendChild(el("div", "muted", "Shell writes, " + SHELL_NOTE + "."));
+      detail.appendChild(wbox);
     }
     detail.appendChild(el("pre", "", str(p.name)));
     detail.appendChild(
@@ -601,6 +648,29 @@ function renderFiles() {
   });
 }
 
+function renderShellWrites() {
+  var box = document.getElementById("slist");
+  box.textContent = "";
+  var s = shells[currentId];
+  if (!s || !Array.isArray(s.paths) || (s.paths.length === 0 && !s.opaque)) return;
+  box.appendChild(el("h2", "", "Shell writes (inferred)"));
+  box.appendChild(el("div", "muted", SHELL_NOTE + (s.opaque ? "; " + s.opaque + " more command" + (s.opaque === 1 ? "" : "s") + " ran an inline program whose writes cannot be read" : "") + "."));
+  s.paths.forEach(function (f) {
+    var row = el("div", "file shellw-file");
+    row.appendChild(el("span", "", f.last === "delete" ? "D" : f.last === "move" ? "R" : "~"));
+    row.appendChild(el("path", "", str(f.path)));
+    var last = f.seqs[f.seqs.length - 1];
+    row.appendChild(el("span", "muted", f.seqs.length === 1 ? "seq " + last : f.seqs.length + "× · " + last));
+    row.title = "jump to seq " + last;
+    row.addEventListener("click", function () {
+      select(last);
+      var target = timeline.querySelector('[data-seq="' + last + '"]');
+      if (target) target.scrollIntoView({ block: "center" });
+    });
+    box.appendChild(row);
+  });
+}
+
 function renderMeta() {
   var first = events[0];
   var last = events[events.length - 1];
@@ -745,6 +815,7 @@ function loadSession(id) {
   timeline.textContent = "";
   events.forEach(addEvent);
   renderFiles();
+  renderShellWrites();
   renderMeta();
   renderNav();
   populateTypeFilter();

@@ -36,6 +36,7 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { auditEvents, readAuditConfig } from "./audit.js";
+import { byPath, SHELL_WRITES_NOTE, shellWrites } from "./shellwrites.js";
 import { verifyChain } from "./format/verify.js";
 import { EVENT_TYPES, isEventType, type AgitEvent, type Json } from "./format/events.js";
 import { buildMatcher, grepEvents, GrepPatternError, type GrepHit } from "./grep.js";
@@ -409,11 +410,29 @@ function doShow(dir: string, id: string): unknown {
       ...(f.deletedAtSeq !== undefined ? { deletedAtSeq: f.deletedAtSeq } : {}),
     })),
     ...(files.length > MAX_FILES ? { filesTruncated: files.length - MAX_FILES } : {}),
+    ...shellWritesFor(events),
     ...(meta?.base ? { base: meta.base } : {}),
     ...(meta?.redaction ? { redaction: meta.redaction } : {}),
     lowerBound:
       "files lists structured edits only. Changes made through a shell leave no record here (SPEC 5.7), " +
-      "so treat this as a floor on what the session touched, never a complete list.",
+      "so treat this as a floor on what the session touched, never a complete list. shellWrites, when " +
+      "present, is what shell commands' text says they wrote: inference, not file events.",
+  };
+}
+
+/** `shellWrites` for agit_show: kept apart from `files`, with its caveat attached. */
+function shellWritesFor(events: AgitEvent[]): Record<string, unknown> {
+  const scan = shellWrites(events);
+  const paths = byPath(scan.writes);
+  if (paths.length === 0 && scan.opaque.length === 0) return {};
+  return {
+    shellWrites: {
+      inferred: true,
+      paths: paths.slice(0, MAX_FILES),
+      ...(paths.length > MAX_FILES ? { truncated: paths.length - MAX_FILES } : {}),
+      inlineProgramCommands: scan.opaque.length,
+      meaning: `${SHELL_WRITES_NOTE}. inlineProgramCommands ran a program (python - <<PY, node -e) whose writes cannot be read.`,
+    },
   };
 }
 

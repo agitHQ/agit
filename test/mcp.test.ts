@@ -246,6 +246,21 @@ describe("MCP tools read the store", () => {
     expect(d.lowerBound).toContain("shell");
   });
 
+  it("agit_show carries the inferred shell writes apart from files, marked as inference", () => {
+    const d = call(store, "agit_show", { id: "demo" }) as {
+      shellWrites: {
+        inferred: boolean;
+        paths: { path: string; last: string }[];
+        inlineProgramCommands: number;
+        meaning: string;
+      };
+    };
+    expect(d.shellWrites.inferred).toBe(true);
+    expect(d.shellWrites.paths.map((p) => [p.path, p.last])).toEqual([["src/ratelimit.ts", "write"]]);
+    expect(d.shellWrites.inlineProgramCommands).toBe(0);
+    expect(d.shellWrites.meaning).toMatch(/not hash-verified/);
+  });
+
   it("agit_grep searches across sessions and marks each hit's verification", () => {
     const d = call(store, "agit_grep", { pattern: "ratelimit" }) as {
       total: number;

@@ -53,6 +53,7 @@ import {
   type RedactionCounts,
 } from "./redact.js";
 import { toAtif, toMarkdown, toOtlpJson } from "./interop.js";
+import { byPath, shellWrites } from "./shellwrites.js";
 import { serveMcp, setServerVersion } from "./mcp.js";
 import { KeyError, loadPrivateKey, signHead, SIGNATURE_PAYLOAD_VERSION, verifySignature } from "./sign.js";
 import { readSqliteWithWal, SqliteError } from "./sqlite.js";
@@ -2097,6 +2098,30 @@ function cmdShow(opts: Opts): number {
           : "";
       console.log(
         `    ${f.deletedAtSeq !== undefined ? "D" : f.kind === "create" ? "A" : "M"} ${f.path}  (+${f.added} -${f.removed}, ${f.edits} edit${f.edits === 1 ? "" : "s"})${f.deletedAtSeq !== undefined ? ` [deleted at seq ${f.deletedAtSeq}]` : ""}${diverged}`,
+      );
+    }
+  }
+  const shell = shellWrites(events);
+  const shellPaths = byPath(shell.writes);
+  if (shellPaths.length > 0 || shell.opaque.length > 0) {
+    console.log(
+      `  shell       ~${shellPaths.length} path${shellPaths.length === 1 ? "" : "s"} written by shell commands, inferred from their text — not file events, not hash-verified` +
+        (shell.opaque.length > 0
+          ? `; ${shell.opaque.length} more command${shell.opaque.length === 1 ? "" : "s"} ran an inline program (python - <<PY, node -e) whose writes cannot be read`
+          : ""),
+    );
+    const SHOW = 25;
+    for (const p of shellPaths.slice(0, SHOW)) {
+      const mark = p.last === "delete" ? "D" : p.last === "move" ? "R" : "~";
+      const seqs =
+        p.seqs.length === 1
+          ? `seq ${p.seqs[0]}`
+          : `seqs ${p.seqs[0]}..${p.seqs[p.seqs.length - 1]} (${p.seqs.length})`;
+      console.log(`    ${mark} ${p.path}  (${seqs})`);
+    }
+    if (shellPaths.length > SHOW) {
+      console.log(
+        `    … ${shellPaths.length - SHOW} more: agit export ${id.slice(0, 8)} --markdown lists them all`,
       );
     }
   }
