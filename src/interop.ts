@@ -34,6 +34,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { auditEvents } from "./audit.js";
 import type { AgitEvent, Json, SessionMeta } from "./format/events.js";
 import { fileStateAt } from "./state.js";
 import { verifySignature } from "./sign.js";
@@ -834,6 +835,26 @@ export function toMarkdown(events: AgitEvent[], meta: SessionMeta | null): strin
     out.push(
       "> Structured edits only (SPEC §5.7): a file changed through a shell command leaves no record, " +
         "so this is a lower bound on what the session touched, not the complete set.",
+      "",
+    );
+  }
+
+  // Risky commands: the same fold as `agit audit`. Commands go into fenced
+  // blocks (they are log text), the rest of the row is ours.
+  const findings = auditEvents(events);
+  if (findings.length > 0) {
+    out.push("## Risky commands", "");
+    out.push("| Seq | Severity | Rule | Ran |", "|---|---|---|---|");
+    for (const f of findings) {
+      const ran = f.outcome === "ok" ? "yes" : f.outcome === "error" ? "errored" : "no result in log";
+      out.push(`| ${f.seq} | ${f.severity} | ${cell(inlineCode(f.rule))} | ${ran} |`);
+    }
+    out.push("");
+    for (const f of findings) {
+      out.push(`**${f.seq} · ${inlineCode(f.rule)}**: ${cell(f.why)}`, "", fenced(f.command), "");
+    }
+    out.push(
+      "> Matched on command text (`agit audit`): each is a command worth a look, not proof of its effect.",
       "",
     );
   }

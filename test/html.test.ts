@@ -196,3 +196,37 @@ describe("renderSessionHtml", () => {
     expect(html).toContain("parentSessionId");
   });
 });
+
+describe("renderSessionHtml: risky commands", () => {
+  const data = (
+    html: string,
+  ): { audit: Record<string, Record<string, { rule: string; severity: string }[]>> } =>
+    JSON.parse(
+      html
+        .slice(html.indexOf('id="session-data">') + 'id="session-data">'.length, html.indexOf("</script>"))
+        .replace(/\u003c/g, "<")
+        .replace(/\u003e/g, ">")
+        .replace(/\u0026/g, "&"),
+    );
+
+  it("embeds what agit audit finds, keyed by session and seq, for the viewer to mark", () => {
+    const html = renderSessionHtml([
+      event(0, "session.start", { runtime: "claude-code" }),
+      event(1, "tool.call", { toolUseId: "t1", name: "Bash", input: { command: "git push --force" } }),
+      event(2, "tool.call", { toolUseId: "t2", name: "Bash", input: { command: "ls" } }),
+    ]);
+    const audit = data(html).audit["test-session"]!;
+    expect(audit["1"]).toEqual([
+      { rule: "git-push-force", severity: "high", why: expect.stringContaining("history") },
+    ]);
+    expect(audit["2"]).toBeUndefined();
+    expect(html).toContain(".risk-high");
+    expect(html).toContain("risksFor");
+  });
+
+  it("marks nothing in a session with no risky commands, and stays deterministic", () => {
+    const evs = [event(0, "session.start", { runtime: "claude-code" })];
+    expect(data(renderSessionHtml(evs)).audit).toEqual({ "test-session": {} });
+    expect(renderSessionHtml(evs)).toBe(renderSessionHtml(evs));
+  });
+});

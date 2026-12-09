@@ -132,6 +132,17 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   (`--type tool.call`). Matches the same one-line rendering `replay
   --timeline` prints, so what you search is what you saw, and outputs one
   flat row per hit for piping onward.
+- **`agit audit [<id>]`** — the shell commands in a session (or every
+  session) that can destroy, rewrite or publish something: `rm -rf`,
+  `git push --force` / `--all` / `--mirror`, `reset --hard`, `clean -f`,
+  `DROP TABLE`, `FLUSHALL`, a registry's `garbage-collect --delete-untagged`,
+  `curl … | sh`, package publishes, `terraform destroy`, `--no-verify`,
+  printing `.env` or the environment. Each finding has its seq, the command,
+  why it is worth a look, and whether it ran (from the session's own
+  `tool.result`). It reads command **text**, so a finding is a shape, not a
+  proven effect, and it says so; a heredoc body that is a program, a file or
+  a commit message is not read as shell unless a shell runs it. `--json` for
+  tools; `--check` exits 1 on a high finding, for CI.
 - **`agit verify <id>`** — validate the hash chain; reports the first broken
   link, and detects truncation via `meta.json`.
 - **`agit blame <file>`** and **`agit why <file>:<line>`** — from a line of
@@ -334,9 +345,11 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   implementations can verify without agit.
 - **`agit mcp`** — serve the store to an agent over MCP, so the agent can
   ask its own verified history "have I solved this before?" instead of that
-  being something only a human can do with `grep`. Six read-only tools:
-  `agit_list`, `agit_grep`, `agit_show`, `agit_replay`, `agit_diff` and
-  `agit_verify`. Claude Code, Codex, Cursor, Gemini and Cline all speak MCP,
+  being something only a human can do with `grep`. Seven read-only tools:
+  `agit_list`, `agit_grep`, `agit_show`, `agit_replay`, `agit_diff`,
+  `agit_verify` and `agit_audit` (the risky shell commands `agit audit`
+  finds, so an agent can check "did a session force-push or `rm -rf`?"
+  before repeating its work). Claude Code, Codex, Cursor, Gemini and Cline all speak MCP,
   so one server covers every runtime agit imports from. Point a client at it:
 
   ```json
