@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -183,6 +183,24 @@ describe("agit_audit", () => {
     expect(callError(store, "agit_audit", { severity: "critical" })).toMatch(
       /severity must be "high" or "medium"/,
     );
+  });
+
+  it("follows the store's .agit/audit.json, and reports a broken one as an error", () => {
+    const cfg = join(store, ".agit", "audit.json");
+    try {
+      writeFileSync(
+        cfg,
+        JSON.stringify({ allow: [{ rule: "print-secrets", regex: ".* && cat [.]env [|] head -1" }] }),
+        "utf8",
+      );
+      const d = call(store, "agit_audit") as { total: number; config?: string };
+      expect(d.total).toBe(0);
+      expect(d.config).toBe(cfg);
+      writeFileSync(cfg, JSON.stringify({ disable: ["no-such-rule"] }), "utf8");
+      expect(callError(store, "agit_audit")).toMatch(/"no-such-rule" is not a built-in rule/);
+    } finally {
+      rmSync(cfg, { force: true });
+    }
   });
 });
 

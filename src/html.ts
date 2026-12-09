@@ -1,4 +1,4 @@
-import { auditEvents } from "./audit.js";
+import { auditEvents, DEFAULT_AUDIT, type AuditConfig } from "./audit.js";
 import type { AgitEvent, SessionMeta } from "./format/events.js";
 
 /**
@@ -15,6 +15,7 @@ export function renderSessionHtml(
   events: AgitEvent[],
   meta?: SessionMeta | null,
   related?: RelatedSessions,
+  auditConfig: AuditConfig = DEFAULT_AUDIT,
 ): string {
   // What `agit audit` finds, per session and seq, so the viewer can mark the
   // rows. Computed here rather than in the page: one rule set, one place.
@@ -23,7 +24,7 @@ export function renderSessionHtml(
     const id = evs[0]?.session;
     if (id === undefined) return;
     const bySeq: Record<number, { rule: string; severity: string; why: string }[]> = {};
-    for (const f of auditEvents(evs)) {
+    for (const f of auditEvents(evs, auditConfig)) {
       (bySeq[f.seq] ??= []).push({ rule: f.rule, severity: f.severity, why: f.why });
     }
     audit[id] = bySeq;

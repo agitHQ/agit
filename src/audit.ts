@@ -10,7 +10,10 @@
  * with tests for the commands it must not match. Whether the command ran is
  * reported from the session's own `tool.result`.
  */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgitEvent } from "./format/events.js";
+import { agitDir } from "./store.js";
 
 export type Severity = "high" | "medium";
 
@@ -46,8 +49,10 @@ export const AUDIT_RULES: AuditRule[] = [
     id: "rm-recursive-force",
     severity: "high",
     why: "recursive forced delete: no prompt, no undo",
+    // Flags start after whitespace, so `rm -f netlib-perf` (a dash inside a
+    // name) is not `-rf`. `git rm` only removes tracked files, which git keeps.
     pattern: rx(
-      String.raw`\brm\s+${SEG}(?:-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\b|(?:-r|-R|--recursive)\s+${SEG}(?:-f|--force)\b|(?:-f|--force)\s+${SEG}(?:-r|-R|--recursive)\b)`,
+      String.raw`(?<!\bgit\s+)\brm\s+(?:${SEG}\s)?(?:-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\b|(?:-r|-R|--recursive)\s+(?:${SEG}\s)?(?:-f|--force)\b|(?:-f|--force)\s+(?:${SEG}\s)?(?:-r|-R|--recursive)\b)`,
     ),
   },
   {
@@ -205,6 +210,188 @@ export function shellView(command: string): string {
   return out.join("\n");
 }
 
+// ---------------------------------------------------------------------------
+// Project configuration: `.agit/audit.json`.
+
+/** A command shape a project has decided is fine, for one rule or for all. */
+export interface AuditAllow {
+  /** Only this rule's findings; undefined for every rule. */
+  rule?: string;
+  /** Anchored: it must match all of one command, not a part of one. */
+  pattern: RegExp;
+  source: string;
+}
+
+export interface AuditConfig {
+  rules: AuditRule[];
+  allow: AuditAllow[];
+  /** The file it came from, or null for the built-ins. */
+  path: string | null;
+}
+
+export class AuditConfigError extends Error {}
+
+export const DEFAULT_AUDIT: AuditConfig = { rules: AUDIT_RULES, allow: [], path: null };
+
+const RULE_ID = /^[a-z0-9][a-z0-9-]*$/;
+
+function compile(source: string, flags: unknown, what: string, anchored: boolean): RegExp {
+  if (flags !== undefined && (typeof flags !== "string" || !/^[imsu]*$/.test(flags))) {
+    throw new AuditConfigError(`${what}: "flags" may only use i, m, s and u`);
+  }
+  // With m, ^ and $ match at every line break, and the anchoring that keeps
+  // an allow entry to one whole command would stop holding.
+  if (anchored && typeof flags === "string" && flags.includes("m")) {
+    throw new AuditConfigError(`${what}: an allow regex is anchored, so "flags" cannot use m`);
+  }
+  try {
+    return new RegExp(anchored ? `^(?:${source})$` : source, (flags as string | undefined) ?? "");
+  } catch (err) {
+    throw new AuditConfigError(
+      `${what}: not a valid regex: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+function only(o: object, keys: string[], what: string): void {
+  for (const k of Object.keys(o)) {
+    if (!keys.includes(k)) throw new AuditConfigError(`${what}: unknown key ${JSON.stringify(k)}`);
+  }
+}
+
+/**
+ * Parse `.agit/audit.json`:
+ *
+ *     { "rules":   [{ "id", "severity", "why", "regex", "flags"? }],
+ *       "disable": ["rule-id", ...],
+ *       "allow":   [{ "rule"?, "regex", "flags"? }] }
+ *
+ * Strict on purpose: a typo'd key or rule id that silently did nothing would
+ * leave a CI gate looser, or tighter, than the file says.
+ *
+ * An allow regex must match ALL of one command: either the whole recorded
+ * command, or each of its parts (split on `&&`, `||`, `;`, `|`, `&` and line
+ * breaks, not on the `&` of `2>&1`) that the rule matches on its own, with
+ * trailing output redirections (`> log`, `2>&1`, `2>/dev/null`) taken off
+ * that part first. So an entry for
+ * `git push --force-with-lease origin feat/\S+` allows
+ * `cd repo && git push --force-with-lease origin feat/x && gh pr checks`,
+ * but not `git push --force-with-lease origin main`, and an allow entry for
+ * one rule never hides another rule's match in a chained `rm -rf ~`.
+ */
+export function parseAuditConfig(raw: string, path: string | null = null): AuditConfig {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new AuditConfigError("audit config is not valid JSON");
+  }
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new AuditConfigError("audit config must be a JSON object");
+  }
+  only(doc, ["rules", "disable", "allow"], "audit config");
+  const d = doc as { rules?: unknown; disable?: unknown; allow?: unknown };
+  const list = (v: unknown, name: string): unknown[] => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v)) throw new AuditConfigError(`"${name}" must be an array`);
+    return v;
+  };
+
+  const custom: AuditRule[] = [];
+  const ids = new Set(AUDIT_RULES.map((r) => r.id));
+  for (const [i, entry] of list(d.rules, "rules").entries()) {
+    const what = `rules[${i}]`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new AuditConfigError(`${what} must be an object`);
+    }
+    only(entry, ["id", "severity", "why", "regex", "flags"], what);
+    const e = entry as Record<string, unknown>;
+    if (typeof e.id !== "string" || !RULE_ID.test(e.id)) {
+      throw new AuditConfigError(`${what}: "id" must be lowercase letters, digits and dashes`);
+    }
+    if (ids.has(e.id))
+      throw new AuditConfigError(`${what}: rule id ${JSON.stringify(e.id)} is already taken`);
+    if (e.severity !== "high" && e.severity !== "medium") {
+      throw new AuditConfigError(`${what}: "severity" must be "high" or "medium"`);
+    }
+    if (typeof e.why !== "string" || e.why.trim() === "")
+      throw new AuditConfigError(`${what}: "why" is required`);
+    if (typeof e.regex !== "string" || e.regex === "")
+      throw new AuditConfigError(`${what}: "regex" is required`);
+    ids.add(e.id);
+    custom.push({
+      id: e.id,
+      severity: e.severity,
+      why: e.why,
+      pattern: compile(e.regex, e.flags, what, false),
+    });
+  }
+
+  const disabled = new Set<string>();
+  for (const id of list(d.disable, "disable")) {
+    if (typeof id !== "string" || !AUDIT_RULES.some((r) => r.id === id)) {
+      throw new AuditConfigError(`"disable": ${JSON.stringify(id)} is not a built-in rule`);
+    }
+    disabled.add(id);
+  }
+
+  const allow: AuditAllow[] = [];
+  for (const [i, entry] of list(d.allow, "allow").entries()) {
+    const what = `allow[${i}]`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new AuditConfigError(`${what} must be an object`);
+    }
+    only(entry, ["rule", "regex", "flags"], what);
+    const e = entry as Record<string, unknown>;
+    if (e.rule !== undefined && (typeof e.rule !== "string" || !ids.has(e.rule))) {
+      throw new AuditConfigError(`${what}: "rule" ${JSON.stringify(e.rule)} is not a rule`);
+    }
+    if (typeof e.regex !== "string" || e.regex === "")
+      throw new AuditConfigError(`${what}: "regex" is required`);
+    allow.push({
+      ...(e.rule !== undefined ? { rule: e.rule as string } : {}),
+      pattern: compile(e.regex, e.flags, what, true),
+      source: e.regex,
+    });
+  }
+
+  return { rules: [...AUDIT_RULES.filter((r) => !disabled.has(r.id)), ...custom], allow, path };
+}
+
+/** `.agit/audit.json` under a store, or the built-ins when there is none. Throws AuditConfigError. */
+export function readAuditConfig(base: string): AuditConfig {
+  const path = join(agitDir(base), "audit.json");
+  if (!existsSync(path)) return DEFAULT_AUDIT;
+  try {
+    return parseAuditConfig(readFileSync(path, "utf8"), path);
+  } catch (err) {
+    throw new AuditConfigError(`${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// `&` next to `>` is a redirection (`2>&1`, `&>log`), not a background job.
+const PARTS = /&&|\|\||[;|\n]|(?<!>)&(?!>)/;
+// Trailing `> f`, `>> f`, `2>&1`, `2>/dev/null`, `&> f`: where output goes, not what runs.
+const OUT_REDIRECTS = /(?:\s+(?:\d*>>?|&>>?)\s*(?:&\d+|[^\s&;|<>]+))+$/;
+
+/**
+ * Has the project allowed this rule's match in this command? Yes when an
+ * entry for the rule (or for every rule) matches the whole command, or
+ * matches every part of it the rule matches on its own. A rule that only
+ * matches across parts (`curl … | sh`) needs the whole-command form.
+ */
+function isAllowed(rule: AuditRule, view: string, allow: AuditAllow[]): boolean {
+  const entries = allow.filter((a) => a.rule === undefined || a.rule === rule.id);
+  if (entries.length === 0) return false;
+  const ok = (text: string): boolean => entries.some((a) => a.pattern.test(text));
+  if (ok(view.trim())) return true;
+  const hits = view
+    .split(PARTS)
+    .map((p) => p.trim())
+    .filter((p) => p !== "" && rule.pattern.test(p));
+  return hits.length > 0 && hits.every((p) => ok(p.replace(OUT_REDIRECTS, "")));
+}
+
 /** The rules a command matches, in rule order. */
 export function matchRules(command: string, rules: AuditRule[] = AUDIT_RULES): AuditRule[] {
   const view = shellView(command);
@@ -212,7 +399,15 @@ export function matchRules(command: string, rules: AuditRule[] = AUDIT_RULES): A
 }
 
 /** Every risky-looking shell command in one session, in event order. */
-export function auditEvents(events: AgitEvent[], rules: AuditRule[] = AUDIT_RULES): AuditFinding[] {
+export function auditEvents(events: AgitEvent[], cfg: AuditConfig = DEFAULT_AUDIT): AuditFinding[] {
+  return auditSession(events, cfg).findings;
+}
+
+/** As auditEvents, plus how many findings the config's allow list took out. */
+export function auditSession(
+  events: AgitEvent[],
+  cfg: AuditConfig = DEFAULT_AUDIT,
+): { findings: AuditFinding[]; allowed: number } {
   const outcomes = new Map<string, "ok" | "error">();
   for (const e of events) {
     if (e.type !== "tool.result") continue;
@@ -220,13 +415,19 @@ export function auditEvents(events: AgitEvent[], rules: AuditRule[] = AUDIT_RULE
     if (typeof p.toolUseId === "string") outcomes.set(p.toolUseId, p.isError === true ? "error" : "ok");
   }
   const findings: AuditFinding[] = [];
+  let allowed = 0;
   for (const e of events) {
     if (e.type !== "tool.call") continue;
     const p = e.payload as { toolUseId?: unknown; name?: unknown; input?: unknown };
     const command = commandText(p.input);
     if (command === null) continue;
     const toolUseId = typeof p.toolUseId === "string" ? p.toolUseId : "";
-    for (const rule of matchRules(command, rules)) {
+    const view = shellView(command);
+    for (const rule of matchRules(command, cfg.rules)) {
+      if (isAllowed(rule, view, cfg.allow)) {
+        allowed++;
+        continue;
+      }
       findings.push({
         seq: e.seq,
         toolUseId,
@@ -239,5 +440,5 @@ export function auditEvents(events: AgitEvent[], rules: AuditRule[] = AUDIT_RULE
       });
     }
   }
-  return findings;
+  return { findings, allowed };
 }

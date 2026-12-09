@@ -34,7 +34,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { auditEvents } from "./audit.js";
+import { auditEvents, DEFAULT_AUDIT, type AuditConfig } from "./audit.js";
 import type { AgitEvent, Json, SessionMeta } from "./format/events.js";
 import { fileStateAt } from "./state.js";
 import { verifySignature } from "./sign.js";
@@ -760,7 +760,11 @@ function cell(text: string): string {
  * store established about the log — chain verified, signatures and their
  * verdicts — rather than leaving a reader to assume it.
  */
-export function toMarkdown(events: AgitEvent[], meta: SessionMeta | null): string {
+export function toMarkdown(
+  events: AgitEvent[],
+  meta: SessionMeta | null,
+  auditConfig: AuditConfig = DEFAULT_AUDIT,
+): string {
   const sessionId = events[0]?.session ?? meta?.sessionId ?? "unknown";
   const runtime = firstOf(events, "session.start", "runtime") ?? "unknown";
   const runtimeVersion = firstOf(events, "session.start", "runtimeVersion");
@@ -841,7 +845,7 @@ export function toMarkdown(events: AgitEvent[], meta: SessionMeta | null): strin
 
   // Risky commands: the same fold as `agit audit`. Commands go into fenced
   // blocks (they are log text), the rest of the row is ours.
-  const findings = auditEvents(events);
+  const findings = auditEvents(events, auditConfig);
   if (findings.length > 0) {
     out.push("## Risky commands", "");
     out.push("| Seq | Severity | Rule | Ran |", "|---|---|---|---|");

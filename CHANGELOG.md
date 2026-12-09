@@ -39,6 +39,29 @@ Notable changes to agit. The event format itself is versioned separately
   must leave alone. On six real local Claude Code sessions it found 88
   commands, among them real force pushes, `reset --hard` during rebases and
   a `curl | sh`. `--check` exits 1 on a high finding.
+- **`.agit/audit.json`: project rules, disabled rules and an allow list for
+  `agit audit`.** A team adds its own risky shapes (a production deploy),
+  turns off a built-in, and allows the command shapes it has decided are
+  fine (force-with-lease to a feature branch), so `--check` can gate CI
+  without failing on routine work. An allow regex is anchored to one whole
+  command: the recorded command, or each `&&` / `;` / `|` part the rule
+  matches, with trailing output redirections taken off. A force push to
+  `main` chained after an allowed one is still reported, and so is an
+  `rm -rf` chained after an allowed push. The file is strict: unknown keys,
+  rule ids and regex flags are errors, not ignored. `agit audit --rules`
+  lists the rules in force; `--json` totals and the summary line count what
+  was allowed. Export (`--markdown`, `export-html`) and the `agit_audit`
+  MCP tool use the same file. On 8 real local sessions, an allow list of
+  two entries (force-with-lease off `main`/`master`, `rm -rf` of build
+  directories) took 790 findings to 541, leaving plain `-f` pushes and
+  pushes to `main` in the report.
+
+### Fixed
+
+- **`rm-recursive-force` no longer reads a dash inside a file name as
+  flags.** `rm -f bench/results/netlib-full-73e5afe-perf` matched as
+  `-rf`-like; flags now have to start after whitespace. `git rm -r -f` is
+  no longer flagged: git keeps what it removes.
 
 ## 0.19.1 — 2026-09-22
 
