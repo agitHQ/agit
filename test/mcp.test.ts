@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -126,6 +126,7 @@ describe("MCP handshake (#66)", () => {
     const r = handleMessage(store, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     const names = (r?.result as { tools: { name: string; inputSchema: unknown }[] }).tools.map((t) => t.name);
     expect(names.sort()).toEqual([
+      "agit_audit",
       "agit_diff",
       "agit_grep",
       "agit_list",
@@ -144,6 +145,62 @@ describe("MCP handshake (#66)", () => {
   it("rejects an unknown method and a malformed request", () => {
     expect(handleMessage(store, { jsonrpc: "2.0", id: 1, method: "no/such" })?.error?.code).toBe(-32601);
     expect(handleMessage(store, { id: 1, method: "tools/list" })?.error?.code).toBe(-32600);
+  });
+});
+
+describe("agit_audit", () => {
+  it("finds the demo's `cat .env` across every session, with the session, seq and whether it ran", () => {
+    const d = call(store, "agit_audit") as {
+      sessions: number;
+      total: number;
+      findings: {
+        session: string;
+        verified: boolean;
+        seq: number;
+        rule: string;
+        severity: string;
+        ran: string;
+        command: string;
+      }[];
+      meaning: string;
+    };
+    expect(d.sessions).toBe(2);
+    expect(d.total).toBe(1);
+    expect(d.findings[0]).toMatchObject({
+      session: "demo-ratelimit-0001",
+      verified: true,
+      rule: "print-secrets",
+      severity: "medium",
+      ran: "ok",
+    });
+    expect(d.findings[0]!.command).toContain("cat .env");
+    expect(d.meaning).toMatch(/not proof of its effect/);
+  });
+
+  it("narrows to one session by id prefix, and by severity", () => {
+    expect((call(store, "agit_audit", { id: "demo" }) as { total: number }).total).toBe(1);
+    expect((call(store, "agit_audit", { severity: "high" }) as { total: number }).total).toBe(0);
+    expect(callError(store, "agit_audit", { severity: "critical" })).toMatch(
+      /severity must be "high" or "medium"/,
+    );
+  });
+
+  it("follows the store's .agit/audit.json, and reports a broken one as an error", () => {
+    const cfg = join(store, ".agit", "audit.json");
+    try {
+      writeFileSync(
+        cfg,
+        JSON.stringify({ allow: [{ rule: "print-secrets", regex: ".* && cat [.]env [|] head -1" }] }),
+        "utf8",
+      );
+      const d = call(store, "agit_audit") as { total: number; config?: string };
+      expect(d.total).toBe(0);
+      expect(d.config).toBe(cfg);
+      writeFileSync(cfg, JSON.stringify({ disable: ["no-such-rule"] }), "utf8");
+      expect(callError(store, "agit_audit")).toMatch(/"no-such-rule" is not a built-in rule/);
+    } finally {
+      rmSync(cfg, { force: true });
+    }
   });
 });
 
@@ -187,6 +244,21 @@ describe("MCP tools read the store", () => {
     // The honesty SPEC 5.7 requires must travel with the data, not just live
     // in the docs a human read once.
     expect(d.lowerBound).toContain("shell");
+  });
+
+  it("agit_show carries the inferred shell writes apart from files, marked as inference", () => {
+    const d = call(store, "agit_show", { id: "demo" }) as {
+      shellWrites: {
+        inferred: boolean;
+        paths: { path: string; last: string }[];
+        inlineProgramCommands: number;
+        meaning: string;
+      };
+    };
+    expect(d.shellWrites.inferred).toBe(true);
+    expect(d.shellWrites.paths.map((p) => [p.path, p.last])).toEqual([["src/ratelimit.ts", "write"]]);
+    expect(d.shellWrites.inlineProgramCommands).toBe(0);
+    expect(d.shellWrites.meaning).toMatch(/not hash-verified/);
   });
 
   it("agit_grep searches across sessions and marks each hit's verification", () => {

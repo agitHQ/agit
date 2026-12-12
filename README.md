@@ -2,6 +2,7 @@
 
 [![ci](https://github.com/agitHQ/agit/actions/workflows/ci.yml/badge.svg)](https://github.com/agitHQ/agit/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/agitsh)](https://www.npmjs.com/package/agitsh)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25116547.svg)](https://doi.org/10.5281/zenodo.25116547)
 
 An AI coding session is trapped: one terminal, one machine, a proprietary log
 format, one pair of eyes. When it ends you're left with changed files and a
@@ -74,7 +75,15 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   `--latest`
   takes just the most recent one; `--since 7d` bounds the scan. A directory
   listing plus the ordinary import — no daemon, no hooks — and last month's
-  sessions are found the same way as today's.
+  sessions are found the same way as today's. `agit import --entire [repo]`
+  reads the sessions [Entire](https://github.com/entireio/cli) checkpointed
+  into a git repository — the per-checkpoint refs
+  (`refs/entire/checkpoints/*`) and the older `entire/checkpoints/v1`
+  branch — straight out of git, oldest first, and imports each agent
+  transcript with the adapter that recognizes it. Entire has already
+  redacted those transcripts; agit's own redaction runs over them as well.
+  A checkpoint whose metadata or transcript cannot be read is listed as
+  skipped, never guessed at.
   Deterministic: the same input always produces byte-identical output.
   Credential-looking strings are redacted on the way in (see
   [SPEC.md section 8](SPEC.md) for exactly what is and isn't caught).
@@ -100,6 +109,20 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   per-file diffstat. `--by-model` splits it: what each model cost and how
   many files its edits touched. Tokens are exact; file attribution credits
   an edit to the model named by the nearest preceding event, and says so.
+  Below the structured edits it lists the paths shell commands wrote,
+  appended to, deleted or moved — **inferred from the command text**, kept
+  apart from the file list and labelled as inference: literal targets of
+  `>`, `>>`, `tee`, `sed -i`, `rm`, `mv`, `cp` and `touch`, joined onto a
+  `cd` earlier in the same command, read inside `bash -c '…'` too. Commands
+  are tokenized with shell quoting, so `node -e "a > b.x"` is not a write to
+  `b.x`; targets built from `$VARS`, globs or `~` are skipped, not guessed;
+  and a command that runs an inline program (`python - <<PY`, `node -e`) is
+  counted as unreadable rather than read. No event is stored, so nothing
+  here can be mistaken for a verified edit (SPEC §5.7). The Markdown report
+  and the `agit_show` MCP tool carry the same list, and the `export-html`
+  viewer marks each writing command `✎`, shows its writes in the detail
+  pane, and lists the paths under Files as "Shell writes (inferred)", each
+  a link to the command that last touched it.
 - **`agit stats`** — store-wide usage across every session and runtime:
   tokens, cache reads and writes, API calls, sessions and files touched,
   grouped `--by day|model|runtime|project` and narrowed with `--since`.
@@ -124,6 +147,44 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   (`--type tool.call`). Matches the same one-line rendering `replay
   --timeline` prints, so what you search is what you saw, and outputs one
   flat row per hit for piping onward.
+- **`agit audit [<id>]`** — the shell commands in a session (or every
+  session) that can destroy, rewrite or publish something: `rm -rf`,
+  `git push --force` / `--all` / `--mirror`, `reset --hard`, `clean -f`,
+  `DROP TABLE`, `FLUSHALL`, a registry's `garbage-collect --delete-untagged`,
+  `curl … | sh`, package publishes, `terraform destroy`, `--no-verify`,
+  printing `.env` or the environment. Each finding has its seq, the command,
+  why it is worth a look, and whether it ran (from the session's own
+  `tool.result`). It reads command **text**, so a finding is a shape, not a
+  proven effect, and it says so; a heredoc body that is a program, a file or
+  a commit message is not read as shell unless a shell runs it. `--json` for
+  tools; `--check` exits 1 on a high finding, for CI.
+
+  A project tunes it in `.agit/audit.json`; `agit audit --rules` prints what
+  is in force:
+
+  ```json
+  {
+    "rules": [
+      { "id": "prod-deploy", "severity": "high", "why": "ships to production",
+        "regex": "\\bfly deploy\\b.*--app [\\w-]*prod" }
+    ],
+    "disable": ["print-secrets"],
+    "allow": [
+      { "rule": "git-push-force",
+        "regex": "git push (?!.*\\b(?:main|master)\\b)[^;&|]*--force-with-lease[^;&|]*" }
+    ]
+  }
+  ```
+
+  An `allow` regex must match **all** of the command the rule matched: the
+  whole recorded command, or each `&&` / `;` / `|` part of it the rule
+  matches, minus trailing output redirections (`> log`, `2>&1`). So the
+  entry above allows `cd repo && git push --force-with-lease origin feat/x
+  2>&1 | tail -2`, but not a force push to `main`, and an allow entry for
+  one rule never hides another rule's match chained after it. Unknown keys,
+  unknown rule ids and bad regexes are errors (exit 2), never a silent
+  fallback. The Markdown report, the HTML viewer and the `agit_audit` MCP
+  tool follow the same file.
 - **`agit verify <id>`** — validate the hash chain; reports the first broken
   link, and detects truncation via `meta.json`.
 - **`agit blame <file>`** and **`agit why <file>:<line>`** — from a line of
@@ -177,9 +238,10 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
 - **`agit merge <fork-dir>` — bring a fork's files back: ordinary git
   three-way merge per file with the fork point as base (`git merge-file`
   does the merging). Trivial cases fast-forward, real conflicts get
-  standard markers and a nonzero exit, and the merge — outcomes plus your
-  `--summary` of what the fork learned — is recorded in the fork's
-  `merge.json`. Not a merge of two minds; file-level, as promised.
+  standard markers (a binary file keeps the target's copy, unmarked) and a
+  nonzero exit, and the merge — outcomes plus your `--summary` of what the
+  fork learned — is recorded in the fork's `merge.json`. Not a merge of two
+  minds; file-level, as promised.
 - **`agit pr <id>`** — hand a session to a colleague as a directory: the
   full event log, `meta.json`, the reconstructed hash-verified tree,
   `SEED.md` context, and provenance. They run `agit import` on the
@@ -326,9 +388,11 @@ npm ci && npm run build && npm link   # `agit` is now on your PATH
   implementations can verify without agit.
 - **`agit mcp`** — serve the store to an agent over MCP, so the agent can
   ask its own verified history "have I solved this before?" instead of that
-  being something only a human can do with `grep`. Six read-only tools:
-  `agit_list`, `agit_grep`, `agit_show`, `agit_replay`, `agit_diff` and
-  `agit_verify`. Claude Code, Codex, Cursor, Gemini and Cline all speak MCP,
+  being something only a human can do with `grep`. Seven read-only tools:
+  `agit_list`, `agit_grep`, `agit_show`, `agit_replay`, `agit_diff`,
+  `agit_verify` and `agit_audit` (the risky shell commands `agit audit`
+  finds, so an agent can check "did a session force-push or `rm -rf`?"
+  before repeating its work). Claude Code, Codex, Cursor, Gemini and Cline all speak MCP,
   so one server covers every runtime agit imports from. Point a client at it:
 
   ```json
@@ -372,7 +436,7 @@ earlier verified edit, a complete read, or `--base`).
 | Cline 3.x / Roo Code | `<globalStorage>/tasks/<id>/` | none (`<final_file_content>` is normalized text) | yes | no | source at v3.89.2 / v3.20 + v3.54 |
 | LangGraph | `checkpoints.sqlite` | none | yes | no | its checkpoint schema |
 | Gemini CLI | `~/.gemini/tmp/<p>/chats/session-*.jsonl` | none | yes (last message held until settled) | yes (AfterAgent / BeforeAgent hooks; source-derived) | source |
-| Kimi Code | `~/.kimi/sessions/*/*/wire.jsonl` | none | yes | no | docs + source |
+| Kimi Code | `~/.kimi/sessions/*/*/wire.jsonl` | none | yes (a step held until it closes) | no | docs + source |
 | Cursor | `~/.cursor/projects/<slug>/agent-transcripts/<uuid>/<uuid>.jsonl` | none (no tool results, no prior content recorded) | yes | no | observed transcripts (104, Cursor IDE 3.13.25; the MIT-published probe in Einsia/agent-git) |
 | OpenCode | `~/.local/share/opencode/opencode.db` | none | yes (a streaming message held until complete) | yes (a plugin: `session.idle` / `chat.message`; source-derived) | its schema + plugin source |
 | pi | `~/.pi/agent/sessions/--<cwd>--/*.jsonl` | `write` verified; `edit` within the window; complete reads seed `fork` | yes | yes (an extension; source-derived) | docs + source |
@@ -465,13 +529,15 @@ Said plainly:
   built-in three-way merge otherwise (`--no-git` forces the built-in one);
   git is preferred because its results are what everyone's expectations are
   calibrated against, and the two are pinned to each other by differential
-  tests. A file simply absent from a fork tree counts as untouched rather
-  than deleted, because the tree records only what the log could reconstruct
-  — but `agit merge --session <id>` reads the fork's own imported session and
-  honours the `file.delete` events it recorded after the fork point, deleting
-  only where the removed content matches both the fork point and what the
-  target holds today. Fork and `pr` context seeding is a summary by design;
-  you cannot inject history into a running agent.
+  tests. A binary file changed on both sides is a conflict with no markers:
+  the target keeps its copy, as git leaves it. A file simply absent from a
+  fork tree counts as untouched rather than deleted, because the tree
+  records only what the log could reconstruct — but
+  `agit merge --session <id>` reads the fork's own imported session and
+  honours the `file.delete` events it recorded after the fork point,
+  deleting only where the removed content matches both the fork point and
+  what the target holds today. Fork and `pr` context seeding is a summary
+  by design; you cannot inject history into a running agent.
 - **An ATIF import has no file history.** `agit import <trajectory.json>`
   reads Harbor's Agent Trajectory Interchange Format, so anything emitting
   ATIF can be verified, replayed, searched and shared. But ATIF has no
@@ -560,9 +626,12 @@ Said plainly:
   Interrupted and retried steps, notifications, approvals and every other
   wire message agit has no event for are counted by name, as is a diff
   display block — a viewer's excerpt of an edit, not the file — so there
-  is no `file.diff`. Derived from the source and checked against a fixture
-  built to it; a real wire log that disagrees names its unmapped messages
-  in the import report.
+  is no `file.diff`. A live share holds the step still streaming back
+  until the next step, turn, tool result, interruption or retry closes it,
+  since its text, its calls' arguments and its usage are still landing.
+  Derived from the source and checked against a fixture built to it; a
+  real wire log that disagrees names its unmapped messages in the import
+  report.
 - **A pi import verifies writes outright and edits within a window.**
   `agit import ~/.pi/agent/sessions/<project>/<session>.jsonl` reads the
   format `session-format.md` documents: a header, then a tree of entries

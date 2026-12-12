@@ -3,6 +3,101 @@
 Notable changes to agit. The event format itself is versioned separately
 (SPEC.md §11); a spec bump is always called out here in bold.
 
+## 0.20.2 — 2026-12-12
+
+### Added
+
+- **`scripts/measure-record-gaps.mjs`**: counts, over any agit store, how
+  much of an agent's code changes the structured record can verify (source
+  files changed through edit tools) against what can only be inferred from
+  shell command text, how many commands ran inline programs the log cannot
+  see into, and how often a session wrote both a test and the source file
+  it is named after, ran it, and ended on a passing run. Prints counts only;
+  no content, prompts or paths. The name matching is a stated heuristic.
+- **`CITATION.cff`**, so agit can be cited as research software.
+
+## 0.20.1 — 2026-12-12
+
+### Fixed
+
+- **`agit --version` printed "unknown command".** It (and `-V`, and
+  `agit version`) now prints the installed package version.
+
+## 0.20.0 — 2026-12-09
+
+### Added
+
+- **`agit import --entire [repo]` imports Entire's checkpoints.**
+  [Entire](https://github.com/entireio/cli) stores each session's
+  transcript inside the repository, either as one ref per checkpoint
+  (`refs/entire/checkpoints/<shard>/<id>`, its default since 0.10.0) or on
+  one `entire/checkpoints/v1` branch (`<id[:2]>/<id[2:]>/`). The transcript
+  (`<n>/full.jsonl`) is in the agent's own format, so agit reads it out of
+  git, oldest checkpoint first so a later one extends the same session, and
+  imports it with the usual adapter, redaction and chain. `meta.json`
+  records `<rev>:<path>` as the source. Read-only: nothing is written to
+  the repository or fetched. Checked against three real Claude Code
+  checkpoints written by Entire 0.11.4: token totals match Entire's own
+  `metadata.json`, and a second run reports every session unchanged.
+- **The same scan names Entire's legacy shadow branches.** Entire before
+  0.11.5 left an `entire/<commit>-<worktree>` branch per agent turn holding
+  a raw, unredacted snapshot of the working tree, and upgrades keep them.
+  They are not sessions and are not imported; `import --entire` lists them
+  with a warning, because a routine `git push --all` or `--mirror`
+  publishes them (measured with Entire 0.13.6's pre-push hook installed).
+- **`agit audit [<id>] [--json] [--check]`.** Lists the shell commands in a
+  session, or in every session, that can destroy, rewrite or publish
+  something: forced recursive deletes, force or `--all`/`--mirror` pushes,
+  `reset --hard`, `clean -f`, SQL drops, Redis flushes, a registry's
+  untagged-manifest GC, `curl | sh`, package publishes, `terraform destroy`,
+  disk writes, `--no-verify`, and printing credentials or the environment.
+  Each finding carries its seq, the command, a reason, and whether it ran,
+  from the matching `tool.result`. It matches command text only, and every
+  report says so. Heredoc bodies are skipped unless a shell runs them, so a
+  commit message or a Python program that mentions a command is not
+  flagged. Every rule has tests for commands it must catch and commands it
+  must leave alone. On six real local Claude Code sessions it found 88
+  commands, among them real force pushes, `reset --hard` during rebases and
+  a `curl | sh`. `--check` exits 1 on a high finding.
+- **`.agit/audit.json`: project rules, disabled rules and an allow list for
+  `agit audit`.** A team adds its own risky shapes (a production deploy),
+  turns off a built-in, and allows the command shapes it has decided are
+  fine (force-with-lease to a feature branch), so `--check` can gate CI
+  without failing on routine work. An allow regex is anchored to one whole
+  command: the recorded command, or each `&&` / `;` / `|` part the rule
+  matches, with trailing output redirections taken off. A force push to
+  `main` chained after an allowed one is still reported, and so is an
+  `rm -rf` chained after an allowed push. The file is strict: unknown keys,
+  rule ids and regex flags are errors, not ignored. `agit audit --rules`
+  lists the rules in force; `--json` totals and the summary line count what
+  was allowed. Export (`--markdown`, `export-html`) and the `agit_audit`
+  MCP tool use the same file. On 8 real local sessions, an allow list of
+  two entries (force-with-lease off `main`/`master`, `rm -rf` of build
+  directories) took 790 findings to 541, leaving plain `-f` pushes and
+  pushes to `main` in the report.
+- **Shell writes, inferred (#1), without a spec change.** `agit show`, the
+  Markdown report, the `export-html` viewer and the `agit_show` MCP tool
+  list the paths a session's
+  shell commands wrote, appended to, deleted or moved, read from the
+  literal command text at read time. Nothing is stored and no event type is
+  added, so the SPEC §5.7 lower bound stands and nothing inferred can pass
+  for a verified edit; every view labels it as inference. A quote-aware
+  tokenizer keeps program text such as `node -e "a > b.x"` from reading as a
+  redirect (the false positive the #1 investigation hit); only literal
+  targets count; `cd` earlier in the command and `bash -c '…'` / `wsl -e sh
+  -c` bodies are followed; commands that run an inline program are counted
+  as unreadable. Over 8 real local sessions (23,367 shell calls): 3,437
+  inferred writes (1,542 `>`, 684 `rm`, 511 `sed -i`, 318 `>>`, 294 `cp`)
+  to 2,295 distinct paths, against 1,487 files those sessions edited
+  through structured tools; 3,781 commands ran an inline program.
+
+### Fixed
+
+- **`rm-recursive-force` no longer reads a dash inside a file name as
+  flags.** `rm -f bench/results/netlib-full-73e5afe-perf` matched as
+  `-rf`-like; flags now have to start after whitespace. `git rm -r -f` is
+  no longer flagged: git keeps what it removes.
+
 ## 0.19.1 — 2026-09-22
 
 ### Changed
