@@ -53,9 +53,10 @@ import {
   type RedactionCounts,
 } from "./redact.js";
 import { toAtif, toMarkdown, toOtlpJson } from "./interop.js";
+import { byPath, shellWrites } from "./shellwrites.js";
 import { serveMcp, setServerVersion } from "./mcp.js";
 import { KeyError, loadPrivateKey, signHead, SIGNATURE_PAYLOAD_VERSION, verifySignature } from "./sign.js";
-import { readSqliteWithWal, SqliteError } from "./sqlite.js";
+import { looksLikeSqlite, readSqliteWithWal, SqliteError } from "./sqlite.js";
 import { startRelay } from "./relay/relay.js";
 import {
   createShare,
@@ -102,6 +103,15 @@ import {
   writeSession,
   writeShareState,
 } from "./store.js";
+import { EntireError, scanEntireCheckpoints } from "./entire.js";
+import {
+  AUDIT_RULES,
+  auditSession,
+  AuditConfigError,
+  readAuditConfig,
+  type AuditConfig,
+  type AuditFinding,
+} from "./audit.js";
 import { clipLine, fileStateAt, printable, timelineLines, usageByModel, usageTotals } from "./state.js";
 import {
   computeStats,
@@ -149,6 +159,9 @@ usage:
                                        its transcript, dated from the timeline
                                        beside it where the transcript is not
   agit import --latest                 import the most recently written session
+  agit import --entire [repo]          import the sessions Entire checkpointed in a
+                                       git repo (refs/entire/checkpoints/*, or the
+                                       entire/checkpoints/v1 branch); default: here
   agit ls [--tag T] [--runtime R]      list imported sessions; --sort orders by
          [--project P] [--sort KEY]    started (default), events, files or id
   agit tag <id> <tag>                  tag a session (--remove <tag> to drop one)
@@ -174,6 +187,14 @@ usage:
   agit stats [--by day|model|runtime|project]
                                        store-wide usage across every session;
                                        --since narrows, --price <file> costs it
+  agit audit [<id>] [--check]          flag shell commands that can destroy, rewrite
+                                       or publish (rm -rf, push --force/--all,
+                                       reset --hard, DROP TABLE, FLUSHALL, curl|sh,
+                                       publish, ...); every session without an id;
+                                       --check exits 1 on a high finding;
+                                       .agit/audit.json adds rules, disables
+                                       them, allows known-safe commands;
+                                       --rules lists the rules in force
   agit grep <pattern>                  search every imported session; --type
                                        narrows to one event type, --path matches
                                        file paths only, --regex, -s case-sensitive
@@ -282,6 +303,7 @@ interface Opts {
   byModel: boolean;
   all: boolean;
   latest: boolean;
+  entire: boolean;
   since?: number;
   json: boolean;
   yes: boolean;
@@ -305,6 +327,7 @@ interface Opts {
   thread?: string;
   redactPatterns?: string;
   check: boolean;
+  listRules: boolean;
   tag?: string;
   runtime?: string;
   project?: string;
@@ -339,6 +362,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     byModel: false,
     all: false,
     latest: false,
+    entire: false,
     json: false,
     yes: false,
     noRedact: false,
@@ -353,6 +377,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     config: false,
     trustedProxies: [],
     check: false,
+    listRules: false,
     keepTagged: false,
     noGit: false,
     insecure: false,
@@ -396,6 +421,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     else if (a === "--by-model") opts.byModel = true;
     else if (a === "--all") opts.all = true;
     else if (a === "--latest") opts.latest = true;
+    else if (a === "--entire") opts.entire = true;
     else if (a === "--since") {
       const ms = parseSince(need(a));
       if (ms === null) {
@@ -426,6 +452,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     else if (a === "--thread") opts.thread = need("--thread");
     else if (a === "--redact-patterns") opts.redactPatterns = need("--redact-patterns");
     else if (a === "--check") opts.check = true;
+    else if (a === "--rules") opts.listRules = true;
     else if (a === "--tag") opts.tag = need("--tag");
     else if (a === "--runtime") opts.runtime = need("--runtime");
     else if (a === "--project") opts.project = need("--project");
@@ -456,6 +483,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     else if (a === "--atif") opts.atif = true;
     else if (a === "--markdown") opts.markdown = true;
     else if (a === "--help" || a === "-h") rest.unshift("help");
+    else if (a === "--version" || a === "-V") rest.unshift("version");
     else rest.push(raw);
   }
   const verb = rest.shift() ?? "help";
@@ -496,6 +524,8 @@ async function main(): Promise<number> {
       return cmdLink(opts);
     case "redact":
       return cmdRedact(opts);
+    case "audit":
+      return cmdAudit(opts);
     case "grep":
       return cmdGrep(opts);
     case "export":
@@ -527,6 +557,12 @@ async function main(): Promise<number> {
     case "help":
       console.log(USAGE);
       return 0;
+    case "version": {
+      // package.json ships in every npm tarball, one level above dist/.
+      const pkg = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+      console.log((JSON.parse(readFileSync(pkg, "utf8")) as { version: string }).version);
+      return 0;
+    }
     default:
       console.error(`unknown command: ${verb}\n`);
       console.log(USAGE);
@@ -722,6 +758,8 @@ function importNativeLog(
   redactCfg: RedactionConfig,
   base?: BaseTree,
   select?: string,
+  /** Byte size of a source that is not a file on disk (a blob read out of git). */
+  size?: number,
 ): ImportOutcome {
   const sha256 =
     input.kind === "text"
@@ -761,16 +799,26 @@ function importNativeLog(
   // undid the one thing an allowlist exists to do, so a documented example key
   // survived the pass that honoured the config and was rewritten by the pass
   // that did not.
+  //
+  // The payloads as the adapter produced them are kept for one comparison
+  // below, against a stored copy that was made in the other mode.
+  const unredacted = converted.drafts.map((d) => d.payload);
   for (const d of converted.drafts) d.payload = redactDeep(d.payload, redactions, redactCfg);
   const events = buildChain(converted.sessionId, converted.drafts);
   // Same id already stored means the source grew (a resumed session) or changed.
-  const previous = listSessionIds(opts.dir).includes(converted.sessionId)
-    ? readSessionMeta(opts.dir, converted.sessionId)
-    : null;
+  // Asked of the store, not of meta.json: a session adopted from a pull or a
+  // bare events.jsonl has no meta.json, and an adopted one need not record a
+  // source, so the meta is only what the report can say about it.
+  const exists = listSessionIds(opts.dir).includes(converted.sessionId);
+  const previous = exists ? readSessionMeta(opts.dir, converted.sessionId) : null;
+  let previousEvents = previous?.eventCount;
   // Same bytes, different mode: the user is switching redaction on or off,
   // which is the one case where "updated N -> N events" would read as a
   // no-op when it is in fact a full rewrite of the stored payloads.
   const modeChanged = previous !== null && (previous.redaction?.enabled === false) !== opts.noRedact;
+  const sameSource =
+    previous?.source?.sha256 !== undefined &&
+    sourceKey(previous.source.sha256, previous.source.select) === key;
 
   // The store's copy is replaced only by a chain that extends it. Claude
   // Code writes a session resumed from another directory to a new file under
@@ -778,14 +826,32 @@ function importNativeLog(
   // state, which used to shrink the stored history when `import --all` met
   // it second. A file that is a prefix of the store's chain is superseded by
   // what is already there; one that shares an id but not a history is a
-  // conflict, named and left alone. Switching redaction on or off is the
-  // one rewrite that is asked for, and passes.
-  if (previous !== null && !modeChanged) {
+  // conflict, named and left alone. Switching redaction on or off for the
+  // file the store was imported from is the one rewrite that is asked for,
+  // and passes; a different file with the flag flipped still has to extend
+  // the stored history, or the flag would be a way past this check.
+  if (exists && !(modeChanged && sameSource)) {
+    const stored = readSessionEvents(opts.dir, converted.sessionId);
+    previousEvents ??= stored.length;
+    // Under a mode switch the two differ wherever redaction matched, so a
+    // file other than the stored copy's own is chained the way that copy was
+    // made: unredacted, or through the built-in patterns. A project's own
+    // config is not recorded in meta.json, so a copy redacted under one can
+    // read as diverged here; that refuses, it never overwrites.
+    const asStored = modeChanged
+      ? buildChain(
+          converted.sessionId,
+          converted.drafts.map((d, i) => ({
+            ...d,
+            payload: opts.noRedact ? redactDeep(unredacted[i]!, {}, builtinConfig()) : unredacted[i]!,
+          })),
+        )
+      : events;
     // Compared without the tail an import synthesizes from where the file
     // ended — the session.end, and a cost flushed at EOF — since a log that
     // grew always differs there and is exactly the case that must update.
-    const storedCore = importBody(readSessionEvents(opts.dir, converted.sessionId));
-    const newCore = importBody(events);
+    const storedCore = importBody(stored);
+    const newCore = importBody(asStored);
     const shorter = Math.min(storedCore.length, newCore.length);
     let common = 0;
     while (common < shorter && storedCore[common]!.hash === newCore[common]!.hash) common++;
@@ -795,14 +861,25 @@ function importNativeLog(
         id: converted.sessionId,
         adapter,
         events: events.length,
-        previousEvents: previous.eventCount,
-        previousPath: previous.source.path,
+        previousEvents,
+        previousPath: previous?.source?.path ?? "an adopted log with no recorded source",
         records: converted.records,
         skipped: converted.skipped,
         redactions,
       };
     }
   }
+
+  // A signature covers a head and an event count (SPEC §12), not the source
+  // file. The source's bytes change for reasons the chain never sees (a record
+  // the adapter skips, another session's rows in the same database), and a
+  // meta.json rebuilt from scratch used to drop every signature on a head that
+  // had not moved. They are kept while that head is still the one stored.
+  const headHash = events[events.length - 1]!.hash;
+  const signatures =
+    previous !== null && previous.headHash === headHash && previous.eventCount === events.length
+      ? previous.signatures
+      : undefined;
 
   const meta: SessionMeta = {
     agitSchema: SCHEMA_VERSION,
@@ -812,7 +889,7 @@ function importNativeLog(
     source: {
       path,
       sha256,
-      bytes: statSync(path).size,
+      bytes: size ?? statSync(path).size,
       records: converted.records,
       ...(select !== undefined ? { select } : {}),
     },
@@ -836,17 +913,20 @@ function importNativeLog(
       allowRules: redactCfg.allowLiterals.size + redactCfg.allowRegexes.length,
     },
     eventCount: events.length,
-    headHash: events[events.length - 1]!.hash,
+    headHash,
+    // After the head, where `agit sign` puts them, so a re-import does not
+    // reorder a signed session's meta.json.
+    ...(signatures !== undefined ? { signatures } : {}),
   };
   writeSession(opts.dir, converted.sessionId, toJsonl(events), meta);
   known.set(key, { id: converted.sessionId, noRedact: opts.noRedact });
   return {
-    status: previous ? "updated" : "imported",
+    status: exists ? "updated" : "imported",
     id: converted.sessionId,
     modeChanged,
     adapter,
     events: events.length,
-    previousEvents: previous?.eventCount,
+    previousEvents,
     records: converted.records,
     skipped: converted.skipped,
     redactions,
@@ -1034,6 +1114,18 @@ function cmdRedact(opts: Opts): number {
 }
 
 function cmdImport(opts: Opts): number {
+  if (opts.entire) {
+    if (opts.all || opts.latest || opts.since !== undefined) {
+      const flag = opts.all ? "--all" : opts.latest ? "--latest" : "--since";
+      console.error(`agit import --entire reads one repository's checkpoints; drop ${flag}.`);
+      return 2;
+    }
+    if (opts.args.length > 1) {
+      console.error("usage: agit import --entire [repo]   (one repository; default: the current directory)");
+      return 2;
+    }
+    return cmdImportEntire(opts, resolve(opts.args[0] ?? "."));
+  }
   if (opts.all || opts.latest || opts.since !== undefined) {
     // Discovery walks every runtime's log directory; a path alongside it
     // would be silently ignored, and the caller would read "45 imported" as
@@ -1056,6 +1148,27 @@ function cmdImport(opts: Opts): number {
     return 2;
   }
   return importPath(opts, resolve(src));
+}
+
+/** A binary file an adapter reads, as that adapter is handed it; `note` says what a WAL sidecar added. */
+interface OpenedDatabase {
+  adapter: Adapter;
+  bytes: Uint8Array;
+  note: string | null;
+}
+
+/**
+ * Recognize a binary file from the bytes SQLite would read, not the main
+ * file alone. A database put in WAL mode before its first table exists keeps
+ * only an empty page 1 in the main file until the first checkpoint, with
+ * every table in the sidecar, so the sidecar is folded in before any adapter
+ * is asked. Throws (SqliteError, from readSqliteWithWal) for a sidecar agit
+ * cannot read, since the main file alone cannot be trusted then.
+ */
+function openDatabase(path: string, main: Uint8Array): OpenedDatabase | undefined {
+  const db = looksLikeSqlite(main) ? readSqliteWithWal(path) : { bytes: main, note: null };
+  const adapter = ADAPTERS.find((a) => a.detectBytes?.(db.bytes));
+  return adapter === undefined ? undefined : { adapter, ...db };
 }
 
 /**
@@ -1176,19 +1289,18 @@ function importPath(opts: Opts, target: string): number {
   // tries to read it as UTF-8. Such a file may hold several sessions; every
   // one is imported unless --thread names one.
   const buf = readFileSync(path);
-  let bytes: Uint8Array = buf;
-  const binary = ADAPTERS.find((a) => a.detectBytes?.(bytes));
-  if (binary !== undefined) {
-    // A database still open in WAL mode keeps its newest pages in a
-    // sidecar; fold them in the way SQLite would, or say why that failed.
-    try {
-      const withWal = readSqliteWithWal(path);
-      bytes = withWal.bytes;
-      if (withWal.note !== null) console.log(`  ${withWal.note}`);
-    } catch (err) {
-      console.error(err instanceof SqliteError ? err.message : String(err));
-      return 1;
-    }
+  // A database still open in WAL mode keeps its newest pages in a
+  // sidecar; fold them in the way SQLite would, or say why that failed.
+  let db: OpenedDatabase | undefined;
+  try {
+    db = openDatabase(path, buf);
+  } catch (err) {
+    console.error(err instanceof SqliteError ? err.message : String(err));
+    return 1;
+  }
+  if (db !== undefined) {
+    const { adapter: binary, bytes } = db;
+    if (db.note !== null) console.log(`  ${db.note}`);
     const redactCfg = redactionConfigFor(opts);
     if (redactCfg === null) return 2;
     let selections: (string | undefined)[];
@@ -1249,6 +1361,74 @@ function ago(mtimeMs: number): string {
 }
 
 /**
+ * `agit import --entire [repo]`: the session transcripts Entire checkpointed
+ * into a git repository, read out of git and imported like any native log.
+ * Oldest first, so a later checkpoint of the same session extends the import
+ * of an earlier one; a checkpoint that cannot be read is listed, not guessed.
+ */
+function cmdImportEntire(opts: Opts, repoDir: string): number {
+  if (!existsSync(repoDir)) {
+    console.error(`no such directory: ${repoDir}`);
+    return 1;
+  }
+  let scan;
+  try {
+    scan = scanEntireCheckpoints(repoDir);
+  } catch (err) {
+    console.error(err instanceof EntireError ? `${repoDir}: ${err.message}` : String(err));
+    return 1;
+  }
+  for (const line of scan.skipped) console.log(`  skipped    ${line}`);
+  if (scan.legacyShadowBranches.length > 0) {
+    // Not sessions, so never imported; named because a routine
+    // `git push --all` or `--mirror` publishes them, unredacted.
+    const n = scan.legacyShadowBranches.length;
+    console.log(
+      `  warning    ${n} legacy Entire shadow branch${n === 1 ? "" : "es"} (${scan.legacyShadowBranches.join(", ")}): ` +
+        "older Entire versions kept raw, unredacted working-tree snapshots there. They are not imported. " +
+        "`git push --all` or `--mirror` would publish them; `entire doctor --force` deletes them.",
+    );
+  }
+  if (scan.transcripts.length === 0) {
+    console.error(
+      scan.checkpoints === 0
+        ? `no Entire checkpoints in ${repoDir} (looked at ${scan.looked.join(" and ")})`
+        : `${scan.checkpoints} Entire checkpoint${scan.checkpoints === 1 ? "" : "s"} in ${repoDir}, but no readable session transcript`,
+    );
+    return 1;
+  }
+  console.log(
+    `${repoDir}: ${scan.checkpoints} Entire checkpoint${scan.checkpoints === 1 ? "" : "s"}, ${scan.transcripts.length} session transcript${scan.transcripts.length === 1 ? "" : "s"}\n`,
+  );
+  const base = baseTreeFor(opts);
+  if (base === null) return 2;
+  const redactCfg = redactionConfigFor(opts);
+  if (redactCfg === null) return 2;
+  const known = knownSources(opts.dir);
+  const tally = newTally();
+  for (const t of scan.transcripts) {
+    const raw = t.raw.replace(/^\uFEFF/, "");
+    const lines = raw.split("\n").filter((l) => l.trim() !== "");
+    try {
+      const outcome = importNativeLog(
+        opts,
+        t.where,
+        { kind: "text", raw, lines },
+        known,
+        redactCfg,
+        base,
+        undefined,
+        Buffer.byteLength(t.raw, "utf8"),
+      );
+      printTallyLine(tally, outcome, t.agent || "entire", t.where);
+    } catch (err) {
+      tallyError(tally, t.where, err);
+    }
+  }
+  return printTallySummary(opts, tally);
+}
+
+/**
  * `agit import --all` / `--latest`: find the supported runtimes' logs where
  * they write them and import what is new. A directory listing plus the
  * ordinary import — no daemon, no hooks. Retroactive by default: a log from
@@ -1305,18 +1485,21 @@ function cmdImportDiscovered(opts: Opts): number {
   console.log("");
   for (const log of candidates) {
     const bytes = readFileSync(log.path);
-    const binary = ADAPTERS.find((a) => a.detectBytes?.(bytes));
-    if (binary !== undefined) {
-      // A database holds sessions, not a session: one line each, as the
-      // path import prints them. Its WAL sidecar is folded in; one agit
-      // cannot read is a failure to name, not a file to read as if current.
+    // A database holds sessions, not a session: one line each, as the
+    // path import prints them. Its WAL sidecar is folded in; one agit
+    // cannot read is a failure to name, not a file to read as if current.
+    let db: OpenedDatabase | undefined;
+    try {
+      db = openDatabase(log.path, bytes);
+    } catch (err) {
+      tallyError(tally, log.path, err);
+      continue;
+    }
+    if (db !== undefined) {
+      if (db.note !== null) console.log(`  ${db.note}`);
       let selections: (string | undefined)[];
-      let dbBytes: Uint8Array;
       try {
-        const withWal = readSqliteWithWal(log.path);
-        dbBytes = withWal.bytes;
-        if (withWal.note !== null) console.log(`  ${withWal.note}`);
-        selections = sessionsToImport(binary, dbBytes, undefined);
+        selections = sessionsToImport(db.adapter, db.bytes, undefined);
       } catch (err) {
         tallyError(tally, log.path, err);
         continue;
@@ -1326,7 +1509,7 @@ function cmdImportDiscovered(opts: Opts): number {
           const outcome = importNativeLog(
             opts,
             log.path,
-            { kind: "bytes", bytes: dbBytes },
+            { kind: "bytes", bytes: db.bytes },
             known,
             redactCfg,
             undefined,
@@ -2005,6 +2188,30 @@ function cmdShow(opts: Opts): number {
       );
     }
   }
+  const shell = shellWrites(events);
+  const shellPaths = byPath(shell.writes);
+  if (shellPaths.length > 0 || shell.opaque.length > 0) {
+    console.log(
+      `  shell       ~${shellPaths.length} path${shellPaths.length === 1 ? "" : "s"} written by shell commands, inferred from their text — not file events, not hash-verified` +
+        (shell.opaque.length > 0
+          ? `; ${shell.opaque.length} more command${shell.opaque.length === 1 ? "" : "s"} ran an inline program (python - <<PY, node -e) whose writes cannot be read`
+          : ""),
+    );
+    const SHOW = 25;
+    for (const p of shellPaths.slice(0, SHOW)) {
+      const mark = p.last === "delete" ? "D" : p.last === "move" ? "R" : "~";
+      const seqs =
+        p.seqs.length === 1
+          ? `seq ${p.seqs[0]}`
+          : `seqs ${p.seqs[0]}..${p.seqs[p.seqs.length - 1]} (${p.seqs.length})`;
+      console.log(`    ${mark} ${p.path}  (${seqs})`);
+    }
+    if (shellPaths.length > SHOW) {
+      console.log(
+        `    … ${shellPaths.length - SHOW} more: agit export ${id.slice(0, 8)} --markdown lists them all`,
+      );
+    }
+  }
   if (meta?.redaction?.enabled === false) {
     console.log("  redactions  SKIPPED at import (--no-redact) — share/pr need --allow-unredacted");
   } else if (meta && Object.keys(meta.redactions).length > 0) {
@@ -2537,7 +2744,11 @@ function cmdMerge(opts: Opts): number {
   });
 
   console.log(`merging fork of ${info.sourceSession} (at event ${info.atSeq}) into ${intoDir}`);
-  for (const r of results) console.log(`  ${r.outcome.padEnd(18)} ${r.rel}`);
+  for (const r of results) {
+    console.log(
+      `  ${r.outcome.padEnd(18)} ${r.rel}${r.binary ? "  (binary: no markers, target's copy kept)" : ""}`,
+    );
+  }
   if (deleted > 0) {
     console.log(
       `${deleted} file${deleted === 1 ? "" : "s"} deleted, as ${opts.session} recorded after the fork point.`,
@@ -2557,7 +2768,7 @@ function cmdMerge(opts: Opts): number {
   }
   console.log(
     conflicts > 0
-      ? `${conflicts} conflict${conflicts === 1 ? "" : "s"} — standard markers are in the files, and files the fork deleted but the target had changed were left in place; finish by hand.`
+      ? `${conflicts} conflict${conflicts === 1 ? "" : "s"} — standard markers are in the text files; binary files, and files the fork deleted but the target had changed, were left in place; finish by hand.`
       : "clean: no conflicts.",
   );
   console.log(`recorded in ${join(forkDir, "merge.json")}`);
@@ -2720,6 +2931,121 @@ function cmdStats(opts: Opts): number {
   }
   console.log("(files = lower bound: structured edits only — shell-driven changes are not tracked)");
   return 0;
+}
+
+/**
+ * `agit audit [<id>]`: the shell commands that can destroy, rewrite or
+ * publish something, per session. Command text only: a finding is a shape
+ * worth a look, not a proven effect, and the report says so.
+ */
+/** `.agit/audit.json` for this store, or null after printing why it is unusable. */
+function auditConfigFor(opts: Opts): AuditConfig | null {
+  try {
+    return readAuditConfig(opts.dir);
+  } catch (err) {
+    console.error(err instanceof AuditConfigError ? err.message : String(err));
+    return null;
+  }
+}
+
+function cmdAudit(opts: Opts): number {
+  const cfg = auditConfigFor(opts);
+  if (cfg === null) return 2;
+  if (opts.listRules) {
+    const builtin = new Set(AUDIT_RULES.map((r) => r.id));
+    if (opts.json) {
+      process.stdout.write(
+        JSON.stringify(
+          {
+            config: cfg.path,
+            rules: cfg.rules.map((r) => ({
+              id: r.id,
+              severity: r.severity,
+              why: r.why,
+              source: builtin.has(r.id) ? "built-in" : "project",
+            })),
+            disabled: AUDIT_RULES.filter((r) => !cfg.rules.includes(r)).map((r) => r.id),
+            allow: cfg.allow.map((a) => ({ rule: a.rule ?? null, regex: a.source })),
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+      return 0;
+    }
+    console.log(
+      cfg.path === null ? "built-in rules (no .agit/audit.json)" : `rules from built-ins + ${cfg.path}`,
+    );
+    for (const r of cfg.rules) {
+      console.log(
+        `  ${r.severity.padEnd(6)}  ${r.id.padEnd(28)} ${builtin.has(r.id) ? "" : "[project] "}${r.why}`,
+      );
+    }
+    for (const r of AUDIT_RULES.filter((r) => !cfg.rules.includes(r))) console.log(`  off     ${r.id}`);
+    for (const a of cfg.allow) console.log(`  allow   ${(a.rule ?? "*").padEnd(28)} ^(?:${a.source})$`);
+    return 0;
+  }
+  let sessions: { id: string; events: AgitEvent[] }[];
+  if (opts.args[0] !== undefined) {
+    const id = requireId(opts);
+    sessions = [{ id, events: readSessionEvents(opts.dir, id) }];
+  } else {
+    sessions = allSessions(opts);
+  }
+  const report = sessions.map(({ id, events }) => {
+    let runtime: string;
+    try {
+      runtime = readSessionMeta(opts.dir, id)?.adapter.name ?? "";
+    } catch {
+      runtime = "";
+    }
+    return { id, runtime, ...auditSession(events, cfg) };
+  });
+  const allowed = report.reduce((n, r) => n + r.allowed, 0);
+  const all: AuditFinding[] = report.flatMap((r) => r.findings);
+  const high = all.filter((f) => f.severity === "high").length;
+
+  if (opts.json) {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          sessions: report.map((r) => ({ id: r.id, runtime: r.runtime, findings: r.findings })),
+          totals: { sessions: report.length, findings: all.length, high, medium: all.length - high, allowed },
+          config: cfg.path,
+          note: "matched on command text; a finding is not proof the command had that effect",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    return opts.check && high > 0 ? 1 : 0;
+  }
+
+  for (const r of report) {
+    if (r.findings.length === 0) continue;
+    const h = r.findings.filter((f) => f.severity === "high").length;
+    console.log(
+      `${r.id.slice(0, 8)}  ${r.runtime || "?"}  ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}${h > 0 ? ` (${h} high)` : ""}`,
+    );
+    for (const f of r.findings) {
+      const ran = f.outcome === "ok" ? "ran" : f.outcome === "error" ? "ran, errored" : "no result in log";
+      console.log(
+        `  ${f.severity.toUpperCase().padEnd(6)}  seq ${String(f.seq).padEnd(5)} ${f.rule.padEnd(28)} ${ran}`,
+      );
+      console.log(
+        `          $ ${clipLine(f.command.split("\n")[0] ?? "", 110)}${f.command.includes("\n") ? " …" : ""}`,
+      );
+      console.log(`          ${f.why}`);
+    }
+    console.log("");
+  }
+  const n = report.length;
+  console.log(
+    `${all.length} finding${all.length === 1 ? "" : "s"} (${high} high) in ${n} session${n === 1 ? "" : "s"}` +
+      (allowed > 0 ? `, ${allowed} allowed by ${cfg.path}` : "") +
+      " — matched on command text: a finding is a command worth a look, not proof of its effect",
+  );
+  return opts.check && high > 0 ? 1 : 0;
 }
 
 /** The format for everyone else: the log to stdout, no CLI linkage required. */
@@ -3000,7 +3326,9 @@ function cmdExport(opts: Opts): number {
     if (!refuseUnredacted(opts, id, "export")) return 1;
     const events = readSessionEvents(opts.dir, id);
     const meta = readSessionMeta(opts.dir, id);
-    process.stdout.write(toMarkdown(events, meta));
+    const audit = auditConfigFor(opts);
+    if (audit === null) return 2;
+    process.stdout.write(toMarkdown(events, meta, audit));
     return 0;
   }
 
@@ -3060,7 +3388,9 @@ function cmdExportHtml(opts: Opts): number {
     at === undefined ? collectRelatedSessions(opts, id, events) : { related: {}, skipped: [] };
 
   // meta.json describes the whole log; a prefix must not claim its head.
-  const html = renderSessionHtml(events, at === undefined ? meta : null, related);
+  const audit = auditConfigFor(opts);
+  if (audit === null) return 2;
+  const html = renderSessionHtml(events, at === undefined ? meta : null, related, audit);
   writeFileSync(outPath, html, "utf8");
   const bytes = Buffer.byteLength(html, "utf8");
 
@@ -3487,21 +3817,21 @@ async function cmdShare(opts: Opts): Promise<number> {
   if (existsSync(resolve(target)) && !listSessionIds(opts.dir).includes(target)) {
     nativePath = resolve(target);
     if (statSync(nativePath).isFile()) {
-      const binary = ADAPTERS.find((a) => a.detectBytes?.(readFileSync(nativePath!)));
-      if (binary !== undefined) {
-        try {
-          const { bytes } = readSqliteWithWal(nativePath);
-          const selections = sessionsToImport(binary, bytes, opts.thread);
+      const main = readFileSync(nativePath);
+      try {
+        const db = openDatabase(nativePath, main);
+        if (db !== undefined) {
+          const selections = sessionsToImport(db.adapter, db.bytes, opts.thread);
           if (selections.length > 1) {
             throw new Error(
               `this database holds ${selections.length} sessions; pass --thread <id> to share one: ${selections.join(", ")}`,
             );
           }
           shareSelect = selections[0];
-        } catch (err) {
-          console.error(err instanceof Error ? err.message : String(err));
-          return 2;
         }
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        return 2;
       }
     }
   } else {
@@ -4001,10 +4331,14 @@ async function liveLoop(
   return 0;
 }
 
-/** The adapter for a native file: a database is recognized from its bytes first, a log from its lines. */
+/**
+ * The adapter for a native file: a database is recognized from its bytes
+ * first (as SQLite reads them, so it throws for a WAL sidecar agit cannot
+ * read), a log from its lines.
+ */
 function pickAdapterFor(path: string): Adapter | undefined {
   const bytes = readFileSync(path);
-  const binary = ADAPTERS.find((a) => a.detectBytes?.(bytes));
+  const binary = openDatabase(path, bytes)?.adapter;
   if (binary !== undefined) return binary;
   const lines = bytes
     .toString("utf8")
