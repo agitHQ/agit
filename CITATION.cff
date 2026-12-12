@@ -11,6 +11,7 @@ authors:
     family-names: Gurav
   - given-names: Ayush
     family-names: Upadhye
+doi: 10.5281/zenodo.25116547
 version: 0.20.2
 date-released: 2026-12-12
 license: Apache-2.0
