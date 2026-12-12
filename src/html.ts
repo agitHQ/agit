@@ -1,4 +1,6 @@
+import { auditEvents, DEFAULT_AUDIT, type AuditConfig } from "./audit.js";
 import type { AgitEvent, SessionMeta } from "./format/events.js";
+import { byPath, shellWrites, type ShellWrite, type ShellWrittenPath } from "./shellwrites.js";
 
 /**
  * Other sessions to embed alongside the primary one, keyed by session id —
@@ -14,8 +16,35 @@ export function renderSessionHtml(
   events: AgitEvent[],
   meta?: SessionMeta | null,
   related?: RelatedSessions,
+  auditConfig: AuditConfig = DEFAULT_AUDIT,
 ): string {
-  const data = JSON.stringify({ events, meta: meta ?? null, related: related ?? {} })
+  // What `agit audit` finds, per session and seq, so the viewer can mark the
+  // rows. Computed here rather than in the page: one rule set, one place.
+  const audit: Record<string, Record<number, { rule: string; severity: string; why: string }[]>> = {};
+  const addAudit = (evs: AgitEvent[]): void => {
+    const id = evs[0]?.session;
+    if (id === undefined) return;
+    const bySeq: Record<number, { rule: string; severity: string; why: string }[]> = {};
+    for (const f of auditEvents(evs, auditConfig)) {
+      (bySeq[f.seq] ??= []).push({ rule: f.rule, severity: f.severity, why: f.why });
+    }
+    audit[id] = bySeq;
+  };
+  // Shell writes inferred from command text (src/shellwrites.ts), per
+  // session: kept out of the structured file list and labelled in the page.
+  const shell: Record<string, { writes: ShellWrite[]; paths: ShellWrittenPath[]; opaque: number }> = {};
+  const addShell = (evs: AgitEvent[]): void => {
+    const id = evs[0]?.session;
+    if (id === undefined) return;
+    const scan = shellWrites(evs);
+    shell[id] = { writes: scan.writes, paths: byPath(scan.writes), opaque: scan.opaque.length };
+  };
+  for (const evs of [events, ...Object.values(related ?? {}).map((r) => r.events)]) {
+    addAudit(evs);
+    addShell(evs);
+  }
+
+  const data = JSON.stringify({ events, meta: meta ?? null, related: related ?? {}, audit, shell })
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026")
@@ -128,6 +157,29 @@ h1 { margin: 0 0 6px; font-size: 18px; }
 .filediff { color: #56d364; }
 .cost { color: #a5d6ff; }
 .err { background: #2d1b1b; }
+.risk-high { box-shadow: inset 3px 0 0 #f85149; }
+.risk-medium { box-shadow: inset 3px 0 0 #d29922; }
+.writebox {
+  border: 1px solid #388bfd;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  color: #a5d6ff;
+}
+.shellw-file {
+  cursor: pointer;
+  color: #a5d6ff;
+}
+.shellw-file:hover {
+  background: #161b22;
+}
+.riskbox {
+  border: 1px solid #f85149;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  color: #ffa198;
+}
 .detail {
   padding: 18px;
 }
@@ -211,6 +263,7 @@ pre .hunk { color: #d2a8ff; }
     <div class="files">
       <h2>Files</h2>
       <div id="flist" class="muted">No structured file edits.</div>
+      <div id="slist"></div>
     </div>
   </section>
 </main>
@@ -233,6 +286,23 @@ Object.keys(relatedData).forEach(function (id) {
     meta: relatedData[id].meta || null
   };
 });
+
+var audits = DATA.audit || {};
+/** Risky-command findings for an event of the current session, or none. */
+function risksFor(seq) {
+  var s = audits[currentId];
+  var r = s && Object.prototype.hasOwnProperty.call(s, String(seq)) ? s[String(seq)] : null;
+  return Array.isArray(r) ? r : [];
+}
+
+var shells = DATA.shell || {};
+/** Inferred shell writes for an event of the current session, or none. */
+function writesFor(seq) {
+  var s = shells[currentId];
+  if (!s || !Array.isArray(s.writes)) return [];
+  return s.writes.filter(function (w) { return w.seq === seq; });
+}
+var SHELL_NOTE = "inferred from the command text: not file events, not hash-verified";
 
 var currentId = rootId;
 var events = rootId ? sessions[rootId].events : [];
@@ -343,10 +413,19 @@ function addEvent(e) {
     row.classList.add("err");
   }
 
+  var risks = risksFor(e.seq);
+  if (risks.length > 0) {
+    var high = risks.some(function (r) { return r.severity === "high"; });
+    row.classList.add(high ? "risk-high" : "risk-medium");
+    row.title = "agit audit: " + risks.map(function (r) { return r.rule; }).join(", ");
+  }
+
   row.appendChild(el("span", "seq", String(e.seq)));
   row.appendChild(el("span", "t", str(e.ts).slice(11, 19)));
   row.appendChild(el("span", "chip " + chipClass(e.type), e.type));
-  row.appendChild(el("span", "sum", summary(e)));
+  var wrote = writesFor(e.seq).length > 0;
+  if (wrote && !row.title) row.title = "shell writes, " + SHELL_NOTE;
+  row.appendChild(el("span", "sum", (risks.length > 0 ? "⚠ " : "") + (wrote ? "✎ " : "") + summary(e)));
 
   row.addEventListener("click", function () {
     select(e.seq);
@@ -401,6 +480,24 @@ function select(seq) {
     });
 
   } else if (e.type === "tool.call") {
+    var found = risksFor(e.seq);
+    if (found.length > 0) {
+      var box = el("div", "riskbox");
+      found.forEach(function (r) {
+        box.appendChild(el("div", "", "⚠ " + str(r.severity).toUpperCase() + "  " + str(r.rule) + ": " + str(r.why)));
+      });
+      box.appendChild(el("div", "muted", "agit audit: matched on command text, a command worth a look, not proof of its effect."));
+      detail.appendChild(box);
+    }
+    var wrote = writesFor(e.seq);
+    if (wrote.length > 0) {
+      var wbox = el("div", "writebox");
+      wrote.forEach(function (w) {
+        wbox.appendChild(el("div", "", "✎ " + str(w.op) + "  " + str(w.path) + (w.to ? " → " + str(w.to) : "") + "  (" + str(w.via) + ")"));
+      });
+      wbox.appendChild(el("div", "muted", "Shell writes, " + SHELL_NOTE + "."));
+      detail.appendChild(wbox);
+    }
     detail.appendChild(el("pre", "", str(p.name)));
     detail.appendChild(
       el("pre", "", JSON.stringify(p.input, null, 2))
@@ -551,6 +648,29 @@ function renderFiles() {
   });
 }
 
+function renderShellWrites() {
+  var box = document.getElementById("slist");
+  box.textContent = "";
+  var s = shells[currentId];
+  if (!s || !Array.isArray(s.paths) || (s.paths.length === 0 && !s.opaque)) return;
+  box.appendChild(el("h2", "", "Shell writes (inferred)"));
+  box.appendChild(el("div", "muted", SHELL_NOTE + (s.opaque ? "; " + s.opaque + " more command" + (s.opaque === 1 ? "" : "s") + " ran an inline program whose writes cannot be read" : "") + "."));
+  s.paths.forEach(function (f) {
+    var row = el("div", "file shellw-file");
+    row.appendChild(el("span", "", f.last === "delete" ? "D" : f.last === "move" ? "R" : "~"));
+    row.appendChild(el("path", "", str(f.path)));
+    var last = f.seqs[f.seqs.length - 1];
+    row.appendChild(el("span", "muted", f.seqs.length === 1 ? "seq " + last : f.seqs.length + "× · " + last));
+    row.title = "jump to seq " + last;
+    row.addEventListener("click", function () {
+      select(last);
+      var target = timeline.querySelector('[data-seq="' + last + '"]');
+      if (target) target.scrollIntoView({ block: "center" });
+    });
+    box.appendChild(row);
+  });
+}
+
 function renderMeta() {
   var first = events[0];
   var last = events[events.length - 1];
@@ -695,6 +815,7 @@ function loadSession(id) {
   timeline.textContent = "";
   events.forEach(addEvent);
   renderFiles();
+  renderShellWrites();
   renderMeta();
   renderNav();
   populateTypeFilter();
