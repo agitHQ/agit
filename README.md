@@ -2,6 +2,7 @@
 
 [![ci](https://github.com/agitHQ/agit/actions/workflows/ci.yml/badge.svg)](https://github.com/agitHQ/agit/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/agitsh)](https://www.npmjs.com/package/agitsh)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25116547.svg)](https://doi.org/10.5281/zenodo.25116547)
 
 An AI coding session is trapped: one terminal, one machine, a proprietary log
 format, one pair of eyes. When it ends you're left with changed files and a
