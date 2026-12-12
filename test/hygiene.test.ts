@@ -32,6 +32,15 @@ function storeWith(...fixtures: string[]): string {
   return dir;
 }
 
+describe("agit --version", () => {
+  it("prints the package version, as -V and as a verb too", () => {
+    const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
+    for (const args of [["--version"], ["-V"], ["version"]]) {
+      expect(agit(args)).toEqual({ code: 0, out: `${version}\n` });
+    }
+  });
+});
+
 describe("grep flags are validated (#57)", () => {
   it("an unknown --type is an error that lists the real ones, not an empty result", () => {
     const store = storeWith(DEMO);
