@@ -1522,6 +1522,12 @@ function cmdNote(opts: Opts): number {
     return 2;
   }
   const id = resolveSessionId(opts.dir, idArg);
+  // `--clear=…` now arrives whole (positionals keep their `=`), and saving it
+  // as the note text would overwrite a note the user meant to clear.
+  if (opts.args.some((a) => a.startsWith("--clear="))) {
+    console.error("agit note: --clear takes no value; use `agit note <id> --clear`");
+    return 2;
+  }
   if (opts.args.includes("--clear")) {
     setNote(opts.dir, id, null);
     console.log(`${id}: note cleared`);

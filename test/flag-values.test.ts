@@ -184,6 +184,19 @@ describe("an unrecognised --x=y reaches the verb as typed", () => {
     expect(spaced.out).not.toContain("--stage");
   });
 
+  it("refuses --clear=<anything> rather than saving it over the note", () => {
+    // A user who typed `--clear=1` meant clear; writing `--clear=1` as the
+    // note text would lose the note they had.
+    expect(agit(["note", "demo", "keep this", "--dir", store]).code).toBe(0);
+    for (const arg of ["--clear=1", "--clear=", "--clear=true"]) {
+      const r = agit(["note", "demo", arg, "--dir", store]);
+      expect(r.code, arg).toBe(2);
+      expect(r.out).toContain("--clear takes no value");
+    }
+    expect(agit(["note", "demo", "--dir", store]).out.trim()).toBe("keep this");
+    expect(agit(["note", "demo", "--clear", "--dir", store]).out).toContain("note cleared");
+  });
+
   it("still refuses --remove= with nothing after it", () => {
     const r = agit(["tag", "demo", "--remove=", "--dir", store]);
     expect(r.code).toBe(2);
