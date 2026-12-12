@@ -2198,6 +2198,10 @@ function cmdVerify(opts: Opts): number {
   // directly; otherwise the argument is a store session id.
   let lines: string[];
   let meta: SessionMeta | undefined;
+  // For a stored session, the store's own id: signatures are checked against
+  // it, as the MCP server and the publish gates do, so an edited meta.json
+  // sessionId cannot make the two disagree.
+  let storeId: string | undefined;
   const arg = opts.args[0];
   if (arg !== undefined && existsSync(resolve(arg)) && statSync(resolve(arg)).isFile()) {
     lines = readFileSync(resolve(arg), "utf8")
@@ -2217,6 +2221,7 @@ function cmdVerify(opts: Opts): number {
     }
   } else {
     const id = requireId(opts);
+    storeId = id;
     lines = readSessionLines(opts.dir, id);
     meta = readSessionMeta(opts.dir, id) ?? undefined;
   }
@@ -2224,7 +2229,7 @@ function cmdVerify(opts: Opts): number {
   // A signature is checked against the head agit holds, so it is only
   // meaningful alongside the chain result — never instead of it.
   const head = {
-    sessionId: meta?.sessionId ?? "",
+    sessionId: storeId ?? meta?.sessionId ?? "",
     headHash: meta?.headHash ?? "",
     eventCount: meta?.eventCount ?? 0,
   };

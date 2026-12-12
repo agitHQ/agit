@@ -211,6 +211,22 @@ describe("MCP verification includes the signatures agit verify checks", () => {
     expect(call(dir, "agit_show", { id: ID }).unverifiedReason).toBeUndefined();
   }, 60_000);
 
+  it("agit verify and MCP agree when meta.json's sessionId was edited after signing", () => {
+    // Both check signatures against the store's id. Before, `agit verify` used
+    // meta.json's sessionId, so editing it made the CLI fail a session MCP
+    // still called verified.
+    const dir = storeWith(DEMO);
+    sign(dir, ID, newKey(dir, "a"));
+    writeMeta(dir, ID, { ...readMeta(dir, ID), sessionId: "someone-else-0001" });
+
+    const cli = cliVerdict(dir);
+    const mcp = call(dir, "agit_verify", { id: ID }) as unknown as VerifyResult;
+    expect(cli.signaturesOk).toBe(mcp.signaturesOk);
+    expect(cli.ok).toBe(mcp.verified);
+    expect(cli.signatures).toEqual(mcp.signatures);
+    expect(verifiedEverywhere(dir)).toEqual(everywhere(mcp.verified));
+  }, 60_000);
+
   it("an unsigned session is still verified, and agit_verify keeps every field it had", () => {
     const dir = storeWith(DEMO);
 
