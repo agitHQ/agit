@@ -3,6 +3,13 @@
 Notable changes to agit. The event format itself is versioned separately
 (SPEC.md §11); a spec bump is always called out here in bold.
 
+## Unreleased
+
+### Fixed
+
+- **`agit --version` printed "unknown command".** It (and `-V`, and
+  `agit version`) now prints the installed package version.
+
 ## 0.20.0 — 2026-12-09
 
 ### Added

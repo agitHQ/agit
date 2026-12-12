@@ -481,6 +481,7 @@ function parseArgs(argv: string[]): { verb: string; opts: Opts } {
     else if (a === "--atif") opts.atif = true;
     else if (a === "--markdown") opts.markdown = true;
     else if (a === "--help" || a === "-h") rest.unshift("help");
+    else if (a === "--version" || a === "-V") rest.unshift("version");
     else rest.push(a);
   }
   const verb = rest.shift() ?? "help";
@@ -554,6 +555,12 @@ async function main(): Promise<number> {
     case "help":
       console.log(USAGE);
       return 0;
+    case "version": {
+      // package.json ships in every npm tarball, one level above dist/.
+      const pkg = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+      console.log((JSON.parse(readFileSync(pkg, "utf8")) as { version: string }).version);
+      return 0;
+    }
     default:
       console.error(`unknown command: ${verb}\n`);
       console.log(USAGE);
