@@ -3,6 +3,19 @@
 Notable changes to agit. The event format itself is versioned separately
 (SPEC.md §11); a spec bump is always called out here in bold.
 
+## Unreleased
+
+### Added
+
+- **`scripts/measure-record-gaps.mjs`**: counts, over any agit store, how
+  much of an agent's code changes the structured record can verify (source
+  files changed through edit tools) against what can only be inferred from
+  shell command text, how many commands ran inline programs the log cannot
+  see into, and how often a session wrote both a test and the source file
+  it is named after, ran it, and ended on a passing run. Prints counts only;
+  no content, prompts or paths. The name matching is a stated heuristic.
+- **`CITATION.cff`**, so agit can be cited as research software.
+
 ## 0.20.1 — 2026-12-12
 
 ### Fixed

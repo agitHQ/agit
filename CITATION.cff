@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use agit in your work, please cite it as below. Everyone who has contributed is listed at https://github.com/agitHQ/agit/graphs/contributors."
+title: "agit: an open, verifiable event log of AI coding-agent sessions"
+type: software
+authors:
+  - given-names: Chirag
+    family-names: Honnyal
+  - given-names: Abhijeet
+    family-names: Sharma
+  - given-names: Bhumika
+    family-names: Gurav
+  - given-names: Ayush
+    family-names: Upadhye
+version: 0.20.1
+date-released: 2026-12-12
+license: Apache-2.0
+repository-code: "https://github.com/agitHQ/agit"
+abstract: >-
+  agit reads the session logs that AI coding agents already write (Claude Code,
+  Codex, Cursor, Gemini CLI, OpenCode and others) and turns each session into an
+  append-only, hash-chained event log with a published format, so the record of
+  how AI-assisted code was produced can be verified, replayed, shared and reviewed.
+keywords:
+  - research software
+  - provenance
+  - AI-assisted development
+  - coding agents
+  - reproducibility
